@@ -202,6 +202,10 @@ def raw_to_degrees(raw, maximum=4095):
     return 180.0 - raw * 360.0 / 4096.0
 
 
+class ImuSampleTimeout(TimeoutError):
+    """An individual body IMU sample did not arrive by its deadline."""
+
+
 class ServoOperationError(RuntimeError):
     """A failure confined to the addressed servo."""
 

@@ -225,7 +225,7 @@ class EmergencyReleaseTests(unittest.TestCase):
         hardware.baud_codes = {}
         hardware.select_baud = Mock()
         hardware.live = SimpleNamespace(make_read=lambda device_id, *_args: device_id)
-        hardware.exchange = Mock(return_value=({}, {}, {}))
+        hardware.exchange = Mock(return_value=({}, {}, {}, {}))
         hardware.check_interrupted = Mock(side_effect=[None, SerialOperationCancelled()])
         with self.assertRaises(SerialOperationCancelled):
             hardware.individual_read([20, 21], 56, 12)

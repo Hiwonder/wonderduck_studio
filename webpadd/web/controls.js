@@ -547,17 +547,19 @@ import { bindMotionInput } from './motion-input.js';
         return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
       });
       const settingsChanged = (inputs, values, baseline) => invalidSettings(inputs) || serializeSettings(values) !== baseline;
+      const setSettingsNotice = (state, message = '') => {
+        settingsStatus.dataset.state = state;
+        setText(settingsStatus, message);
+      };
       const clearPendingSettingsStatus = () => {
-        if (settingsUnsaved()) return;
-        const message = window.WonderduckLanguage?.sourceText(settingsStatus) ?? settingsStatus.textContent;
-        if (message !== '参数已自动保存') settingsStatus.textContent = '';
+        if (!settingsUnsaved() && settingsStatus.dataset.state !== 'saved') setSettingsNotice('idle');
       };
       const markSettingsSaved = () => {
         if (!settingsUnsaved()) {
-          settingsStatus.textContent = '参数已自动保存';
+          setSettingsNotice('saved', '参数已自动保存');
           clearTimeout(settingsMessageTimer);
           settingsMessageTimer = setTimeout(() => {
-            if (settingsStatus.textContent === (window.WonderduckLanguage?.translate('参数已自动保存') || '参数已自动保存')) settingsStatus.textContent = '';
+            if (settingsStatus.dataset.state === 'saved') setSettingsNotice('idle');
           }, 3000);
         }
       };
@@ -842,7 +844,7 @@ import { bindMotionInput } from './motion-input.js';
         if (!settingsLoaded || applyingSettings || settingsFailed || !settingsDirty || !settingsReady()) return;
         if (settingsSaving && !finalSave) return;
         if (obstaclePending || volumeBusy || desiredVolume !== null || volumeTimer !== null || restoreObstacle) return;
-        if (invalidSettings(settingsInputs)) { settingsStatus.textContent = '参数无效，未自动保存'; return; }
+        if (invalidSettings(settingsInputs)) { setSettingsNotice('error', '参数无效，未自动保存'); return; }
         const saved = collectSettings(), serialized = serializeSettings(saved);
         if (serialized === (pendingSettingsJson ?? savedSettingsJson)) {
           settingsDirty = false;
@@ -858,7 +860,7 @@ import { bindMotionInput } from './motion-input.js';
         pendingSettingsJson = serialized;
         settingsPendingId = ++settingsRequest;
         resetSettings.disabled = true;
-        settingsStatus.textContent = '正在自动保存…';
+        setSettingsNotice('saving', '正在自动保存…');
         session.send({type: 'save_settings', request_id: settingsPendingId, settings: saved});
       };
       const queueSettings = () => {
@@ -867,7 +869,7 @@ import { bindMotionInput } from './motion-input.js';
         settingsFailed = false;
         clearTimeout(settingsTimer); settingsTimer = null;
         if (!settingsDirty) { clearPendingSettingsStatus(); return; }
-        setText(settingsStatus, '参数已修改，等待保存…');
+        setSettingsNotice('pending', '参数已修改，等待保存…');
         settingsTimer = setTimeout(flushSettings, 250);
       };
       const flushHeadSettings = (finalSave = false) => {
@@ -875,7 +877,7 @@ import { bindMotionInput } from './motion-input.js';
         if (!settingsLoaded || applyingSettings || headSettingsFailed || !headSettingsDirty || !settingsReady()) return;
         if (headSettingsSaving && !finalSave) return;
         if (invalidSettings(headSettingsInputs)) {
-          settingsStatus.textContent = '参数无效，未自动保存'; return;
+          setSettingsNotice('error', '参数无效，未自动保存'); return;
         }
         const saved = collectHeadSettings(), serialized = serializeSettings(saved);
         if (serialized === (headPendingJson ?? headSavedJson)) {
@@ -892,7 +894,7 @@ import { bindMotionInput } from './motion-input.js';
         headSettingsSaving = true; headSettingsDirty = false;
         headPendingJson = serialized; headSettingsPendingId = requestId;
         resetSettings.disabled = true;
-        settingsStatus.textContent = '正在自动保存…';
+        setSettingsNotice('saving', '正在自动保存…');
         session.send({type: 'save_head_settings', request_id: requestId, settings: saved});
       };
       const queueHeadSettings = () => {
@@ -901,7 +903,7 @@ import { bindMotionInput } from './motion-input.js';
         headSettingsFailed = false;
         clearTimeout(headSettingsTimer); headSettingsTimer = null;
         if (!headSettingsDirty) { clearPendingSettingsStatus(); return; }
-        setText(settingsStatus, '参数已修改，等待保存…');
+        setSettingsNotice('pending', '参数已修改，等待保存…');
         headSettingsTimer = setTimeout(flushHeadSettings, 250);
       };
       const flushCoordinatedSettings = (finalSave = false, scope = trackingScope) => {
@@ -910,7 +912,7 @@ import { bindMotionInput } from './motion-input.js';
         if (!profile.coordinatedReady || applyingSettings || profile.coordinatedFailed || !profile.coordinatedDirty || !settingsReady()) return;
         if (profile.coordinatedSaving && !finalSave) return;
         if (scope === trackingScope && invalidSettings(coordinatedInputs)) {
-          settingsStatus.textContent = '参数无效，未自动保存'; return;
+          setSettingsNotice('error', '参数无效，未自动保存'); return;
         }
         const saved = profile.coordinated, serialized = serializeSettings(saved);
         if (serialized === (profile.coordinatedPendingJson ?? profile.coordinatedSavedJson)) {
@@ -927,7 +929,7 @@ import { bindMotionInput } from './motion-input.js';
         profile.coordinatedSaving = true; profile.coordinatedDirty = false;
         profile.coordinatedPendingJson = serialized; profile.coordinatedPendingId = requestId;
         resetSettings.disabled = true;
-        settingsStatus.textContent = '正在自动保存…';
+        setSettingsNotice('saving', '正在自动保存…');
         session.send({type: 'save_coordinated_settings', request_id: requestId, scope, settings: saved});
       };
       const queueCoordinatedSettings = () => {
@@ -939,7 +941,7 @@ import { bindMotionInput } from './motion-input.js';
         profile.coordinatedFailed = false;
         clearTimeout(profile.coordinatedTimer); profile.coordinatedTimer = null;
         if (!profile.coordinatedDirty) { clearPendingSettingsStatus(); return; }
-        setText(settingsStatus, '参数已修改，等待保存…');
+        setSettingsNotice('pending', '参数已修改，等待保存…');
         profile.coordinatedTimer = setTimeout(() => flushCoordinatedSettings(false, scope), 250);
       };
       const flushPhaseSettings = (finalSave = false, scope = trackingScope) => {
@@ -947,7 +949,7 @@ import { bindMotionInput } from './motion-input.js';
         clearTimeout(profile.phaseTimer); profile.phaseTimer = null;
         if (!profile.phaseReady || applyingSettings || profile.phaseFailed || !profile.phaseDirty || !settingsReady()) return;
         if (profile.phaseSaving && !finalSave) return;
-        if (scope === trackingScope && invalidSettings(phaseInputs)) { settingsStatus.textContent = '参数无效，未自动保存'; return; }
+        if (scope === trackingScope && invalidSettings(phaseInputs)) { setSettingsNotice('error', '参数无效，未自动保存'); return; }
         const saved = profile.phases, serialized = serializeSettings(saved);
         if (serialized === (profile.phasePendingJson ?? profile.phaseSavedJson)) {
           profile.phaseDirty = false;
@@ -961,7 +963,7 @@ import { bindMotionInput } from './motion-input.js';
         }
         profile.phaseSaving = true; profile.phaseDirty = false; profile.phasePendingJson = serialized; profile.phasePendingId = ++settingsRequest;
         resetSettings.disabled = true;
-        settingsStatus.textContent = '正在自动保存…';
+        setSettingsNotice('saving', '正在自动保存…');
         session.send({type: 'save_tracking_phases', request_id: profile.phasePendingId, scope, settings: saved});
       };
       const queuePhaseSettings = () => {
@@ -972,7 +974,7 @@ import { bindMotionInput } from './motion-input.js';
         profile.phaseFailed = false;
         clearTimeout(profile.phaseTimer); profile.phaseTimer = null;
         if (!profile.phaseDirty) { clearPendingSettingsStatus(); return; }
-        setText(settingsStatus, '参数已修改，等待保存…');
+        setSettingsNotice('pending', '参数已修改，等待保存…');
         profile.phaseTimer = setTimeout(() => flushPhaseSettings(false, scope), 250);
       };
       const restorePersonLimits = () => {
@@ -2028,6 +2030,7 @@ import { bindMotionInput } from './motion-input.js';
       const setConnected = (connected, text) => {
         dot.classList.toggle("online", connected);
         dot.setAttribute("aria-label", connected ? "控制已就绪" : "控制未连接");
+        connection.dataset.state = connected ? 'connected' : 'disconnected';
         setText(connection, text === null ? '' : text || (connected ? '控制已连接' : '控制未连接'));
         updateActionAvailability(connected);
         renderMotionPower();
@@ -2516,7 +2519,7 @@ import { bindMotionInput } from './motion-input.js';
           if (deletedSelectedColor) window.dispatchEvent(new Event('color-reference-clear'));
           if (draft) queueSettings();
           if (headDraft) queueHeadSettings();
-          if (!draft && !headDraft && !hadTrackingDraft && !deletedSelectedColor) settingsStatus.textContent = '';
+          if (!draft && !headDraft && !hadTrackingDraft && !deletedSelectedColor) setSettingsNotice('idle');
           updateSettingsState();
           updateMazeButton();
           reconcileHeadPosition();
@@ -2558,7 +2561,7 @@ import { bindMotionInput } from './motion-input.js';
             markSettingsSaved();
           } else {
             profile.phaseDirty = true; profile.phaseFailed = true;
-            settingsStatus.textContent = `自动保存失败：${message.reason}`;
+            setSettingsNotice('error', `自动保存失败：${message.reason}`);
             updateSettingsState();
           }
         } else if (message.type === 'settings_result'
@@ -2574,7 +2577,7 @@ import { bindMotionInput } from './motion-input.js';
             markSettingsSaved();
           } else {
             profile.coordinatedDirty = true; profile.coordinatedFailed = true;
-            settingsStatus.textContent = `自动保存失败：${message.reason}`;
+            setSettingsNotice('error', `自动保存失败：${message.reason}`);
             updateSettingsState();
           }
         } else if (message.type === 'settings_result' && message.request_id === headSettingsPendingId) {
@@ -2588,7 +2591,7 @@ import { bindMotionInput } from './motion-input.js';
             markSettingsSaved();
           } else {
             headSettingsDirty = true; headSettingsFailed = true;
-            settingsStatus.textContent = `自动保存失败：${message.reason}`;
+            setSettingsNotice('error', `自动保存失败：${message.reason}`);
             updateSettingsState();
           }
         } else if (message.type === 'settings_result' && message.request_id === settingsPendingId) {
@@ -2602,7 +2605,7 @@ import { bindMotionInput } from './motion-input.js';
             markSettingsSaved();
           } else {
             settingsDirty = true; settingsFailed = true;
-            settingsStatus.textContent = `自动保存失败：${message.reason}`;
+            setSettingsNotice('error', `自动保存失败：${message.reason}`);
             updateSettingsState();
           }
         } else if (message.type === "controls") {
@@ -2789,7 +2792,7 @@ import { bindMotionInput } from './motion-input.js';
         colorPresetsLoaded = false;
         updateColorPresetControls();
         if (settingsUnsaved()) {
-          settingsStatus.textContent = '连接中断，参数将在重连后自动保存';
+          setSettingsNotice('error', '连接中断，参数将在重连后自动保存');
         }
         if (settingsSaving) settingsDirty = true;
         settingsSaving = false;

@@ -818,7 +818,7 @@ impl ControlState {
             && status.motion_enabled == Some(true) && status.motion_homed == Some(true)
             && status.limp != Some(true) && status.fallen != Some(true)
             && status.rest_phase == Some(proto::RestPhase::Idle)
-            && matches!(status.policy.as_deref(), Some("walk" | "stand"))
+            && matches!(status.policy.as_deref(), Some("walk" | "stand" | "velstand"))
             && self.mode != MotionMode::BodyPose && self.maze.is_none()
             && !self.head_tracking_started && !self.coordinated_tracking_started
             && let Some(axes) = self.input.head_stick

@@ -159,7 +159,7 @@ export function createServoPanel({ request, toast, context, select, iconsRefresh
     const directionHint = direction ? `滑杆向右时的方向：${DIRECTION_LABELS[direction]}` : '';
     const directionIcon = direction ? `<span class="servo-direction" title="${directionHint}" aria-hidden="true"><i data-lucide="chevron-${direction}"></i></span>` : '';
     element.innerHTML = '<div class="servo-row-heading"><div><span class="servo-id"></span></div><span class="servo-status"></span><button type="button" class="servo-lock" title="锁定舵机" aria-label="锁定舵机"><i data-lucide="lock-open"></i></button></div>' +
-      `<div class="servo-row-controls"><label class="servo-control"><span>位置</span><input type="range" step="1" disabled><input type="number" step="1" disabled>${directionIcon}</label>` +
+      `<div class="servo-row-controls"><label class="servo-control"><span title="舵机位置">位置</span><input type="range" step="1" disabled><input type="number" step="1" disabled>${directionIcon}</label>` +
       '<label class="servo-control"><span>偏差</span><input type="range" step="1" disabled><input type="number" step="1" disabled></label></div>';
     element.querySelector('.servo-id').textContent = `ID ${joint.id}`;
     element.querySelector('.servo-row-heading').title = joint.label;

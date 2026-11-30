@@ -23,21 +23,29 @@ from app.actions.action_documents import ActionDocuments
 from app.actions.target_export import list_targets, load_targets, save_targets
 from app.models.model_management import ModelManager, ModelUncertainError
 from app.models.online_update import OnlineModelUpdater, device_versions
-from app.models.update_control import UpdateControl
+from app.models.update_control import ModelUpdateControlConflict, UpdateControl
 from app.robot.controller import Controller, DemoHardware
-from app.robot.protocol import REGISTERS, ACCESSORY_SERVO_IDS, ServoOperationError
+from app.robot.protocol import REGISTERS, ACCESSORY_SERVO_IDS, ImuSampleTimeout, ServoOperationError
 from app.robot.robotd_state import query_robotd
-from app.robot.studio import WORKSPACES
+from app.robot.studio import ActionCancelled, WORKSPACES
 from app.sensors.camera import Camera
 from app.sensors.qmi_imu import AuxiliaryImu
 from app.sensors.tof import TofReader
 from app.system import network, resources, service_control, software_update
-from app.system.runtime_config import AudioToggleStore, DEFAULT_NETWORK_ANNOUNCEMENT_PATH, ModelPaletteStore, robot_root, software_version
+from app.system.runtime_config import (
+    AudioToggleStore, DEFAULT_NETWORK_ANNOUNCEMENT_PATH, ModelPaletteStore,
+    StudioLanguageStore, robot_root, software_version,
+)
 from app.system.secure_transport import SecureTransport
 
 
 STATE_DIAGNOSTIC_LOCK = threading.Lock()
 STATE_DIAGNOSTIC_LAST = 0.0
+
+
+class InvalidSession(PermissionError):
+    def __init__(self):
+        super().__init__("会话无效，请刷新页面")
 
 
 def sensor_enabled(name):
@@ -148,7 +156,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def model_manager(self):
         if self.headers.get("X-Console-Token") != self.controller.token or not self.client:
-            raise PermissionError("会话无效，请刷新页面")
+            raise InvalidSession()
         origin = self.headers.get("Origin")
         if origin and urlsplit(origin).netloc != self.headers.get("Host"):
             raise PermissionError("不接受跨站操作")
@@ -174,6 +182,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlsplit(self.path).path
+        if path == "/api/language" and self.server.studio:
+            self.send_json(self.server.studio_language.snapshot())
+            return
         if path == "/api/software-update":
             if not getattr(self.server, "studio", False) or self.controller.demo:
                 self.send_json({"error": "当前服务不提供软件更新"}, 404)
@@ -215,10 +226,14 @@ class Handler(BaseHTTPRequestHandler):
                                 demo=self.controller.demo, hz=self.controller.hz,
                                 imu_source=self.controller.imu_source, readonly=readonly, device_versions=versions,
                                 studio=getattr(self.server, "studio", False),
+                                studio_language=self.server.studio_language.snapshot()
+                                    if getattr(self.server, "studio", False) else None,
                                 workspaces=sorted(workspaces) if getattr(self.server, "studio", False) else None,
                                 tof_enabled=tof_enabled, head_imu_enabled=head_imu_enabled,
                                 supports_software_update=(getattr(self.server, "studio", False) and not self.controller.demo
                                     and software_update.available(self.server.robot_root)),
+                                software_rollback_backup=software_update.rollback_backup(self.server.robot_root)
+                                    if getattr(self.server, "studio", False) and not self.controller.demo else None,
                                 supports_service_restart=(getattr(self.server, "studio", False)
                                     and not self.controller.demo),
                                 supports_shutdown=(getattr(self.server, "studio", False)
@@ -332,19 +347,25 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(network.status())
             except (RuntimeError, OSError, ValueError) as error:
                 self.send_json(dict(error=str(error)), 503)
-        elif path == "/api/models":
+        elif path in ("/api/models", "/api/models/pending"):
             try:
-                self.send_json(self.model_manager().list_models())
+                manager = self.model_manager()
+                result = manager.list_models() if path == "/api/models" else {"pending": manager.list_pending()}
+                self.send_json(result)
+            except InvalidSession as error:
+                self.send_json(dict(error=str(error), code="invalid_session"), 403)
             except PermissionError as error:
                 self.send_json(dict(error=str(error)), 403)
             except (RuntimeError, OSError, ValueError, KeyError, TypeError) as error:
                 self.send_json(dict(error=str(error)), 503)
         elif path == "/api/models/online":
             try:
-                self.send_json(self.online_model_updater().status())
+                self.send_json({**self.online_model_updater().status(), "pending": self.model_manager().list_pending()})
+            except InvalidSession as error:
+                self.send_json(dict(error=str(error), code="invalid_session"), 403)
             except PermissionError as error:
                 self.send_json(dict(error=str(error)), 403)
-            except RuntimeError as error:
+            except (RuntimeError, OSError, ValueError, KeyError, TypeError) as error:
                 self.send_json(dict(error=str(error)), 503)
         elif path in ("/api/calibration/log", "/api/calibration/report"):
             if getattr(self.controller, "readonly", False):
@@ -384,12 +405,12 @@ class Handler(BaseHTTPRequestHandler):
             if length > 0:
                 body = RequestBody(self.rfile, length)
             if self.headers.get("X-Console-Token") != self.controller.token or not self.client:
-                raise PermissionError("会话无效，请刷新页面")
+                raise InvalidSession()
             origin = self.headers.get("Origin")
             if origin and urlsplit(origin).netloc != self.headers.get("Host"):
                 raise PermissionError("不接受跨站操作")
             path = urlsplit(self.path).path
-            if path == "/api/models/apply":
+            if path in ("/api/models/apply", "/api/models/stage"):
                 manager = self.model_manager()
                 if self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/octet-stream":
                     raise ValueError("请选择模型文件")
@@ -401,12 +422,16 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("模型文件名无效")
                 self.connection.settimeout(60)
                 try:
-                    with self.model_operation() as (before_apply, policy_restarted):
-                        result = manager.apply(slots[0], body, length, names[0] if names else None,
-                                               before_apply=before_apply)
+                    name = names[0] if names else None
+                    if path == "/api/models/stage":
+                        result = manager.stage(slots[0], body, length, name, self.headers.get("X-Model-SHA256"))
+                    else:
+                        with self.model_operation() as (before_apply, policy_restarted):
+                            result = manager.apply(slots[0], body, length, name, before_apply=before_apply)
+                        result["policy_restarted"] = policy_restarted
                 finally:
                     self.connection.settimeout(10)
-                self.send_json({**result, "policy_restarted": policy_restarted})
+                self.send_json(result)
                 return
             maximum = 16 * 1024 * 1024 if path in ("/api/action-document", "/api/action-playback") else 65536
             if not 0 < length <= maximum:
@@ -414,6 +439,10 @@ class Handler(BaseHTTPRequestHandler):
             command = json.loads(body.read(length))
             if not isinstance(command, dict):
                 raise ValueError("请求必须为对象")
+            if path == "/api/language" and self.server.studio:
+                self.send_json(self.server.studio_language.save(
+                    command.get("language"), if_unset=command.get("if_unset", False)))
+                return
             if path == "/api/model-palette":
                 self.send_json(self.server.model_palette.save(command.get("palette")))
                 return
@@ -425,19 +454,48 @@ class Handler(BaseHTTPRequestHandler):
                     raise PermissionError("请先打开系统设置")
                 self.send_json(self.server.mouth_audio.save(command.get("enabled")))
                 return
+            if path in ("/api/models/apply-device", "/api/models/stage-device"):
+                manager = self.model_manager()
+                with manager.open_device_model(command.get("path")) as (source, name, size, verify_source):
+                    if path == "/api/models/stage-device":
+                        self.send_json(manager.stage(command.get("slot"), source, size, name, verify_source=verify_source))
+                        return
+                    with self.model_operation() as (before_apply, policy_restarted):
+                        def verify():
+                            verify_source()
+                            before_apply()
+
+                        result = manager.apply(command.get("slot"), source, size, name, before_apply=verify)
+                self.send_json({**result, "policy_restarted": policy_restarted})
+                return
             if path == "/api/models/restore":
                 manager = self.model_manager()
                 with self.model_operation() as (before_apply, policy_restarted):
                     result = manager.restore(command.get("slot"), before_apply=before_apply)
                 self.send_json({**result, "policy_restarted": policy_restarted})
                 return
+            if path == "/api/models/restore-all":
+                manager = self.model_manager()
+                with self.model_operation() as (before_apply, policy_restarted):
+                    items = manager.restore_all(before_apply)
+                self.send_json(dict(items=items, policy_restarted=policy_restarted))
+                return
+            if path == "/api/models/apply-pending":
+                manager = self.model_manager()
+                with manager.pending_batch(command.get("pending")) as pending:
+                    with self.model_operation() as (before_apply, policy_restarted):
+                        items = manager.apply_pending(pending, before_apply)
+                self.send_json(dict(items=items, policy_restarted=policy_restarted))
+                return
             if path == "/api/models/online":
                 updater = self.online_model_updater()
-                self.send_json(updater.start())
+                if "selection" in command and command["selection"] is None:
+                    raise ValueError("请选择可更新的模型")
+                self.send_json(updater.start(selection=command.get("selection")))
                 return
             if path == "/api/models/online/check":
                 updater = self.online_model_updater()
-                self.send_json(updater.check())
+                self.send_json(updater.preview())
                 return
             if path == "/api/emergency-release":
                 release = getattr(self.controller, "emergency_release", None)
@@ -570,8 +628,16 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 result, status = self.execute_post(path, command, workspace=workspace)
             self.send_json(result, status)
+        except InvalidSession as error:
+            self.send_post_error(dict(error=str(error), code="invalid_session"), 403, body)
         except PermissionError as error:
             self.send_post_error(dict(error=str(error)), 403, body)
+        except ModelUpdateControlConflict as error:
+            self.send_post_error(dict(error=str(error), code="model_control_conflict"), 409, body)
+        except ActionCancelled as error:
+            self.send_post_error(dict(error=str(error), code="action_cancelled"), 409, body)
+        except ImuSampleTimeout as error:
+            self.send_post_error(dict(error=str(error), code="imu_sample_timeout"), 504, body)
         except (ValueError, KeyError, TypeError) as error:
             self.send_post_error(dict(error=str(error)), 400, body)
         except queue.Full:
@@ -729,6 +795,7 @@ def main():
         server.daemon_threads = True
         server.controller = controller
         server.studio = args.studio
+        server.studio_language = StudioLanguageStore() if args.studio else None
         server.robot_root = args.robot_root
         server.camera = camera
         server.tof = tof
@@ -745,6 +812,9 @@ def main():
                                 if args.studio and not args.demo else None)
         server.online_model_updater = (OnlineModelUpdater(server.model_manager, lambda: UpdateControl(args.robotd_socket))
                                        if server.model_manager else None)
+        if server.model_manager is not None:
+            threading.Thread(target=server.model_manager.initialize_policy_entrypoints,
+                             args=(controller.stop,), name="model-entrypoints", daemon=True).start()
         for sig in (signal.SIGINT, signal.SIGTERM):
             signal.signal(sig, lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
         if args.studio and not args.demo:

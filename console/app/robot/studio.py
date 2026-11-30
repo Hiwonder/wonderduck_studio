@@ -28,6 +28,11 @@ REST_INVALIDATING_ACTIONS = frozenset(("move", "move_direct", "write_register", 
                                        "center_all", "home_all", "run_targets"))
 
 
+class ActionCancelled(RuntimeError):
+    def __init__(self):
+        super().__init__("动作请求已取消")
+
+
 class MaintenanceLease:
     def __init__(self, path):
         self.connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -742,7 +747,7 @@ class StudioController:
             key = (client, run_id)
             if key in self.library_cancelled:
                 self.library_cancelled.remove(key)
-                raise RuntimeError("动作请求已取消")
+                raise ActionCancelled()
             if self.owner is not None or self.lease is not None:
                 raise RuntimeError("维护工作区正在使用，请先结束当前操作")
             self.library_owner = client
@@ -768,7 +773,7 @@ class StudioController:
             raise
         with self.lock:
             if self.controller is not controller or self.library_id != run_id or not self.library_active:
-                raise RuntimeError("动作请求已取消")
+                raise ActionCancelled()
             self.library_result = result
             return dict(result, active=True)
 

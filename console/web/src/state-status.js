@@ -91,15 +91,15 @@ export function servoStatus(servo, state, elapsed = 0, connectionError = '', max
   if (!servo) return result('invalid', '数据异常', '本次采集没有该舵机的状态');
   const observationAge = servo.observation_age_ms;
   if (!Number.isFinite(observationAge)) return result('waiting', '等待采集', servo.error || '尚未读取该舵机');
-  if (servo.online === false && servo.error === '未连接') {
+  if (servo.online === false && servo.error_code === 'not_connected') {
     return result('offline', '未连接', '连续两次未收到舵机回复');
   }
   if (observationAge < 0 || observationAge + Math.max(0, elapsed) >= maxAgeMs) {
-    const label = servo.valid ? '数据过期' : /超时|timeout/i.test(servo.error || '') ? '读取超时（已过期）' : '读取失败（已过期）';
+    const label = servo.valid ? '数据过期' : servo.error_code === 'timeout' ? '读取超时（已过期）' : '读取失败（已过期）';
     return result('stale', label, [`该舵机的读取结果已超过 ${maxAgeMs} ms`, servo.error].filter(Boolean).join('；'));
   }
   if (servo.online === false) {
-    if (/超时|timeout/i.test(servo.error || '')) return result('timeout', '读取超时', servo.error);
+    if (servo.error_code === 'timeout') return result('timeout', '读取超时', servo.error);
     if (servo.error) return result('communication', '通信异常', servo.error);
     return result('communication', '读取失败', '本次读取未收到舵机回复');
   }
@@ -110,9 +110,9 @@ export function servoStatus(servo, state, elapsed = 0, connectionError = '', max
   if (servo.faults?.length) {
     details.push(servo.faults.join('、'), `故障码 0x${servo.status.toString(16).padStart(2, '0').toUpperCase()}`);
     if (servo.error) details.push(servo.error);
-    const shortLabels = { '电压异常': '电压', '传感器异常': '传感器', '角度异常': '角度' };
-    const fault = servo.faults[0];
-    const label = servo.faults.length > 1 ? '多故障' : shortLabels[fault] || (fault.startsWith('未知故障') ? '未知故障' : fault);
+    const shortLabels = { 1: '电压', 2: '传感器', 16: '角度' };
+    const label = servo.faults.length > 1 ? '多故障'
+      : shortLabels[servo.status] || (servo.status & 0xC0 ? '未知故障' : servo.faults[0]);
     return result('fault', label, details.join('；'));
   }
   if (!servo.valid) return result('invalid', '数据异常', [...details, servo.error || '读数无效'].join('；'));

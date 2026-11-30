@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -9,6 +10,27 @@ from app.system.runtime_config import software_build
 
 
 class SoftwareUpdateTests(unittest.TestCase):
+    def test_rollback_schedules_only_the_displayed_backup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            backup_id = ".software-update-example"
+            (root / backup_id).mkdir()
+            (root / backup_id / "previous.tar").touch()
+            marker = b"runtime marker"
+            (root / ".runtime-release.json").write_bytes(marker)
+            (root / ".software-update-backup.json").write_text(json.dumps({
+                "stage": backup_id, "version": "0.1.4",
+                "installed_marker_sha256": hashlib.sha256(marker).hexdigest(),
+            }))
+            with patch.object(software_update, "schedule") as schedule:
+                with self.assertRaisesRegex(ValueError, "备份已变化"):
+                    software_update.handle(root, "/socket", {"language": "zh", "action": "rollback",
+                                                            "backup_id": "wrong"}, 8090)
+                schedule.assert_not_called()
+                software_update.handle(root, "/socket", {"language": "zh", "action": "rollback",
+                                                        "backup_id": backup_id}, 8090)
+            self.assertEqual(schedule.call_args.args[-1], ["--rollback", backup_id])
+
     def test_matching_version_is_compared_by_digest(self):
         installed = "a" * 64
         for current_digest, expected_version in ((installed, None), ("b" * 64, "0.1.5"), (None, "0.1.5")):

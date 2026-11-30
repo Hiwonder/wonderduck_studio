@@ -138,7 +138,7 @@ export function createCalibrationControls({ request, confirmAction, toast }) {
       ? `未通过：${current.failed_faces.join(' ')}`
       : active && faces ? `待采：${faces}` : '');
     const check = typeof current.face_check === 'string' ? current.face_check : '';
-    setText(get('calibration-check'), check.includes('尚缺')
+    setText(get('calibration-check'), current.face_check_status === 'partial_pass'
       ? '本面静止检查通过，残差待六面齐全'
       : check.split('；')[0]);
     get('calibration-check').title = check;

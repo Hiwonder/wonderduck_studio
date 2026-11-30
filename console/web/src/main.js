@@ -1,6 +1,6 @@
 import { createIcons, Bot, Power, PowerOff, Menu, PanelLeftClose, Crosshair, Play, SlidersHorizontal, LayoutGrid, RotateCcw, Undo2,
   Lock, LockOpen, Plus, Minus, ListPlus, RefreshCw, Download, Trash2, ArrowUp, ArrowDown, ChevronUp, ChevronDown, ChevronLeft, ChevronRight,
-  FlipHorizontal2, FolderOpen, Files, Save, Square, House, Activity, Gauge, Gamepad2, Eye, EyeOff, HandHelping, Footprints, UserRoundSearch, Radar, Settings, Wrench, Wifi, Radio, Battery, BatteryLow, Languages } from 'lucide';
+  FlipHorizontal2, FolderOpen, Files, Save, Square, House, Activity, Gauge, Gamepad2, Eye, EyeOff, HandHelping, Footprints, UserRoundSearch, Radar, Settings, Wrench, Wifi, Radio, Battery, BatteryLow, Languages, Copy } from 'lucide';
 import { SAMPLE_MAX_AGE_MS, SERVO_STATUS_MAX_AGE_MS, INDEPENDENT_IMU_MAX_AGE_MS, auxImuStatus, deviceFresh, imuFresh, imuTraceContinues, sampleFresh, servoStatus, tofStatus } from './state-status.js';
 import './style.css';
 import './simple-controls.css';
@@ -25,7 +25,7 @@ import { createModelControls } from './models.js';
 import { createWorkspaceVisuals } from './workspace-visuals.js';
 import { createReleaseConfirmation } from './release-confirm.js';
 import { createWorkspaceController, isControlWorkspace } from './workspace-controller.js';
-import { getLanguage, onLanguageChange, setLanguage, setLocalizedText, translate } from '../../../webpadd/web/language.js';
+import { getLanguage, getStoredLanguage, onLanguageChange, setLanguage, setLocalizedText } from '../../../webpadd/web/language.js';
 import { version as appVersion } from '../package.json';
 
 const $ = (id) => document.getElementById(id);
@@ -41,6 +41,7 @@ let token = '', lastImuKey = '', lastGood = 0, responseSequence = 0, lastAuxSequ
 let auxValid = false;
 let lowVoltageActive = false;
 let connectionError = '';
+let unavailableSampleShown = false;
 let stateRequestPending = false, stateRequestStarted = 0;
 let resourceRequestPending = false, nextResourceRequest = 0;
 let previousStateStarted = 0, statePollInterval = 0, stateRequestDuration = 0, stateRenderDuration = 0;
@@ -63,7 +64,7 @@ const fmt = (n, digits = 1) => Number.isFinite(n) ? n.toFixed(digits) : '--';
 const iconsRefresh = () => {
   createIcons({ icons: { Bot, Power, PowerOff, Menu, PanelLeftClose, Crosshair, Play,
     SlidersHorizontal, LayoutGrid, RotateCcw, Undo2, Lock, LockOpen, Plus, Minus, ListPlus, RefreshCw, Download, Trash2, ArrowUp, ArrowDown, ChevronUp, ChevronDown, ChevronLeft, ChevronRight,
-    FlipHorizontal2, FolderOpen, Files, Save, Square, House, Activity, Gauge, Gamepad2, Eye, EyeOff, HandHelping, Footprints, UserRoundSearch, Radar, Settings, Wrench, Wifi, Radio, Battery, BatteryLow, Languages }, attrs: { 'stroke-width': 1.8 } });
+    FlipHorizontal2, FolderOpen, Files, Save, Square, House, Activity, Gauge, Gamepad2, Eye, EyeOff, HandHelping, Footprints, UserRoundSearch, Radar, Settings, Wrench, Wifi, Radio, Battery, BatteryLow, Languages, Copy }, attrs: { 'stroke-width': 1.8 } });
   // Lucide retains this attribute on rendered SVGs and would otherwise replace them again.
   document.querySelectorAll('svg[data-lucide]').forEach(icon => icon.removeAttribute('data-lucide'));
 };
@@ -87,13 +88,27 @@ let displayedWorkspace;
 const updateLowVoltage = createLowVoltageIndicator();
 const confirmRelease = createReleaseConfirmation();
 
-async function confirmAction(title, text) {
+async function confirmAction(title, text, { details = null, canConfirm = () => true } = {}) {
   $('confirm-title').textContent = title;
   $('confirm-text').textContent = text;
   const dialog = $('confirm');
+  const content = $('confirm-details');
+  const confirmButton = dialog.querySelector('[value="ok"]');
+  const updateButton = () => { confirmButton.disabled = !canConfirm(); };
+  content.replaceChildren(...(details ? [details] : []));
+  content.hidden = !details;
+  content.addEventListener('change', updateButton);
+  updateButton();
   dialog.returnValue = '';
   dialog.showModal();
-  return new Promise(resolve => dialog.addEventListener('close', () => resolve(dialog.returnValue === 'ok'), { once: true }));
+  return new Promise(resolve => dialog.addEventListener('close', () => {
+    const confirmed = dialog.returnValue === 'ok' && canConfirm();
+    content.removeEventListener('change', updateButton);
+    content.replaceChildren();
+    content.hidden = true;
+    confirmButton.disabled = false;
+    resolve(confirmed);
+  }, { once: true }));
 }
 
 const requestHeaders = () => ({ 'Content-Type': 'application/json', 'X-Console-Token': token, 'X-Console-Client': client,
@@ -129,11 +144,13 @@ async function request(path, body, timeoutMs = null, signal = null) {
   const responseStarted = performance.now();
   const data = await response.json();
   if (!response.ok) {
-    if (response.status === 403 && data.error === '会话无效，请刷新页面' && path !== 'info') {
+    if (response.status === 403 && data.code === 'invalid_session') {
       await refreshSession();
       throw new Error('服务已重启，控制会话正在恢复');
     }
-    throw Object.assign(new Error(data.error || `HTTP ${response.status}`), { status: response.status, servoError: data.servo_error === true });
+    throw Object.assign(new Error(data.error || `HTTP ${response.status}`), {
+      status: response.status, code: data.code, servoError: data.servo_error === true,
+    });
   }
   if (path === 'state') {
     // The server computes each age after acquiring its snapshot; request wait time is not sample age.
@@ -160,6 +177,7 @@ function applySessionInfo(updated) {
   }
   info = updated;
   token = updated.token;
+  if (!languageSaving && updated.studio_language?.configured) applyStudioLanguage(updated.studio_language);
 }
 
 function refreshSession() {
@@ -328,7 +346,34 @@ onLanguageChange(language => {
   updateLanguageToggle(language);
   notifyFrames('studio-language', { language });
 });
-$('language-toggle').addEventListener('click', () => setLanguage(getLanguage() === 'en' ? 'zh' : 'en'));
+let languageSaving = false, languageRevision = 0;
+
+function applyStudioLanguage(preference) {
+  if (!['zh', 'en'].includes(preference?.language)) return;
+  info.studio_language = preference;
+  if (getLanguage() !== preference.language) setLanguage(preference.language);
+}
+
+async function saveStudioLanguage(language, ifUnset = false) {
+  languageSaving = true;
+  languageRevision++;
+  const button = $('language-toggle');
+  button.disabled = true;
+  try {
+    applyStudioLanguage(await request('language', { language, if_unset: ifUnset }));
+  } catch (error) {
+    toast(`语言设置保存失败：${error.message}`, true);
+  } finally {
+    languageSaving = false;
+    button.disabled = false;
+  }
+}
+
+$('language-toggle').addEventListener('click', () => {
+  const language = getLanguage() === 'en' ? 'zh' : 'en';
+  if (info?.studio_language) saveStudioLanguage(language);
+  else setLanguage(language);
+});
 updateLanguageToggle(getLanguage());
 
 const sidebarDebugMode = $('sidebar-debug-mode');
@@ -393,6 +438,7 @@ const updateStages = {
   fetch: '正在获取发布源码',
   rest: '正在等待机器人休息并锁定控制',
   install: '正在安装软件',
+  restore: '正在恢复备份的软件',
   restart: '正在重启并检查服务',
   rollback: '正在恢复更新前的软件',
   done: '软件更新完成',
@@ -402,7 +448,7 @@ updateDialog.addEventListener('cancel', event => {
   if ($('software-update-close').disabled) event.preventDefault();
 });
 
-function showUpdateStatus(job) {
+function showUpdateStatus(job, restoring) {
   const progress = $('software-update-download');
   progress.hidden = job.phase !== 'download' || !Number.isFinite(job.progress);
   if (!progress.hidden) progress.value = job.progress;
@@ -410,49 +456,69 @@ function showUpdateStatus(job) {
   const error = $('software-update-error');
   error.hidden = job.phase !== 'failed';
   if (job.phase === 'failed') {
-    stage.textContent = job.rollback === 'done' ? '更新失败，已恢复更新前的软件'
+    stage.textContent = restoring
+      ? (job.rollback === 'done' || job.rollback === 'unneeded' ? '版本回退失败，设备仍运行回退前的软件' : '版本回退失败')
+      : job.rollback === 'done' ? '更新失败，已恢复更新前的软件'
       : job.rollback === 'failed' ? '更新失败，自动恢复未完成'
       : job.rollback === 'unneeded' ? '更新失败，设备仍运行原版本' : '无法确认更新结果';
     error.textContent = [job.error, job.rollback_error].filter(Boolean).join(' / ');
   } else {
-    stage.textContent = updateStages[job.phase] || '正在准备软件更新';
+    stage.textContent = restoring && job.phase === 'done' ? '版本回退完成'
+      : updateStages[job.phase] || (restoring ? '正在准备版本回退' : '正在准备软件更新');
   }
 }
 
-async function checkSoftwareUpdate() {
+async function checkSoftwareUpdate(backupId = null) {
   if (workspaces.current !== 'system' || workspaces.busy || softwareUpdateBusy || !info?.supports_software_update) return;
   const language = getLanguage();
+  const restoring = backupId !== null;
   softwareUpdateBusy = true;
   notifyFrames('studio-software-update-busy', { busy: true });
   try {
-    toast('正在检查软件更新', false, { routine: true });
-    const { current, version, sha256 } = await request('software-update', { action: 'check', language }, 50000);
-    if (!version) {
-      toast('当前已是最新版本');
-      return;
+    let version, operation;
+    if (restoring) {
+      const backup = info.software_rollback_backup;
+      if (backup?.id !== backupId) throw new Error('版本回退备份已变化，请重新确认');
+      operation = { action: 'rollback', language, backup_id: backupId };
+    } else {
+      toast('正在检查软件更新', false, { routine: true });
+      const { current, version: candidate, sha256 } = await request('software-update', { action: 'check', language }, 50000);
+      if (!candidate) {
+        toast('当前已是最新版本');
+        return;
+      }
+      version = candidate;
+      if (workspaces.current !== 'system' || workspaces.busy) return;
+      const message = version === current
+        ? '发现 ' + version + ' 的新构建，是否更新？'
+        : '发现新版本 ' + version + '，是否更新？';
+      if (!await confirmAction('软件更新', message)) return;
+      operation = { action: 'install', language, version, sha256 };
     }
     if (workspaces.current !== 'system' || workspaces.busy) return;
-    const message = version === current
-      ? '发现 ' + version + ' 的新构建，是否更新？'
-      : '发现新版本 ' + version + '，是否更新？';
-    if (!await confirmAction('软件更新', message)) return;
-    if (workspaces.current !== 'system' || workspaces.busy) return;
-    showUpdateStatus({ phase: 'queued' });
+    $('software-update-title').textContent = restoring ? '版本回退' : '软件更新';
+    showUpdateStatus({ phase: 'queued' }, restoring);
     $('software-update-close').disabled = true;
     updateDialog.showModal();
-    const { job_id: jobId } = await request('software-update', { action: 'install', language, version, sha256 }, 150000);
+    const { job_id: jobId } = await request('software-update', operation, 150000);
     const deadline = performance.now() + 900000;
     let inactive = 0;
     while (performance.now() < deadline) {
       await new Promise(resolve => setTimeout(resolve, 1000));
       let status;
       try { status = await request('software-update', undefined, 4000); }
-      catch (_) { continue; }
+      catch (error) {
+        if (restoring && error.status === 404) {
+          location.reload();
+          return;
+        }
+        continue;
+      }
       const job = status.job?.job_id === jobId ? status.job : null;
       if (job) {
-        showUpdateStatus(job);
+        showUpdateStatus(job, restoring);
         if (job.phase === 'failed') return;
-        if (job.phase === 'done' && status.current === version) {
+        if (job.phase === 'done' && (restoring || status.current === version)) {
           await new Promise(resolve => setTimeout(resolve, 1200));
           location.reload();
           return;
@@ -463,8 +529,8 @@ async function checkSoftwareUpdate() {
     }
     throw new Error('等待更新完成超时，请检查设备');
   } catch (error) {
-    if (updateDialog.open) showUpdateStatus({ phase: 'failed', error: error.message, rollback: 'unknown' });
-    else toast('软件更新失败：' + error.message, true);
+    if (updateDialog.open) showUpdateStatus({ phase: 'failed', error: error.message, rollback: 'unknown' }, restoring);
+    else toast(`${restoring ? '版本回退失败' : '软件更新失败'}：${error.message}`, true);
   } finally {
     $('software-update-close').disabled = false;
     softwareUpdateBusy = false;
@@ -496,12 +562,14 @@ async function controlAction(event) {
         leaveAttempted = true;
         await workspaces.leaveControl();
         suspended = true;
-        if (generation !== controlActionGeneration) throw new Error('动作请求已取消');
+        if (generation !== controlActionGeneration) {
+          throw Object.assign(new Error('动作请求已取消'), { code: 'action_cancelled' });
+        }
         controlActionStartSent = true;
         result = await request('control-actions', { operation, name, run_id: controlActionRunId });
         if (generation !== controlActionGeneration) {
           await stopControlAction(false);
-          throw new Error('动作请求已取消');
+          throw Object.assign(new Error('动作请求已取消'), { code: 'action_cancelled' });
         }
         controlActionActive = result.active;
         if (controlActionActive) controlActionTimer = setInterval(pollControlAction, 1000);
@@ -529,7 +597,7 @@ async function controlAction(event) {
     }
     reply({ result });
   } catch (error) {
-    if (error.message === '动作请求已取消') reply({ result: { state: 'stopped', active: false } });
+    if (error.code === 'action_cancelled') reply({ result: { state: 'stopped', active: false } });
     else reply({ error: error.message, active: controlActionActive });
   }
 }
@@ -683,6 +751,8 @@ window.addEventListener('message', event => {
       audioToggleSetting(event, 'mouth-audio');
     } else if (event.data?.type === 'studio-software-update-request') {
       checkSoftwareUpdate();
+    } else if (event.data?.type === 'studio-software-rollback-request' && typeof event.data.backupId === 'string') {
+      checkSoftwareUpdate(event.data.backupId);
     }
   }
 });
@@ -794,7 +864,8 @@ const workspaces = createWorkspaceController({
     if (isControlWorkspace(page)) {
       syncDebugMode();
       notifyFrames('studio-device-versions', { versions: info?.device_versions || null,
-        softwareUpdate: info?.supports_software_update, busy: softwareUpdateBusy });
+        softwareUpdate: info?.supports_software_update, busy: softwareUpdateBusy,
+        ...(Object.hasOwn(info || {}, 'software_rollback_backup') ? { rollbackBackup: info.software_rollback_backup } : {}) });
     }
   },
 });
@@ -867,8 +938,11 @@ function renderState() {
     const calibrating = !!state.calibration?.active || !!state.head_calibration?.active;
     const imuWorkspace = workspaces.current === 'calibration';
     const imuOnline = calibrating || valid || headImuEnabled() && auxImuStatus(state.aux_imu, sampleElapsed(), connectionError).valid;
-    const connectionStatus = connectionError ? '连接中断' : imuWorkspace ? (imuOnline ? '设备在线' : '等待采样')
-      : !sidebarState.online ? '采集异常' : !sidebarFresh ? '数据过期'
+    const unavailableSample = connectionError ? 'disconnected' : imuWorkspace ? null
+      : !sidebarState.online ? 'acquisition_error' : !sidebarFresh ? 'stale' : null;
+    unavailableSampleShown = unavailableSample !== null;
+    const connectionStatus = unavailableSample ? { disconnected: '连接中断', acquisition_error: '采集异常', stale: '数据过期' }[unavailableSample]
+      : imuWorkspace ? (imuOnline ? '设备在线' : '等待采样')
       : faults ? '舵机故障' : communication ? '总线通信异常' : timeout ? '舵机读取超时'
         : missing === info.joints.length ? '舵机未连接' : missing ? '部分舵机未连接'
         : invalid ? '舵机数据异常' : stale ? '设备数据过期'
@@ -964,6 +1038,12 @@ async function poll() {
     request('resources').then(data => deviceStatus.renderResources(data))
       .catch(() => deviceStatus.renderResources(null))
       .finally(() => { resourceRequestPending = false; });
+    if (info?.studio_language && !languageSaving) {
+      const revision = languageRevision;
+      request('language').then(preference => {
+        if (!languageSaving && revision === languageRevision) applyStudioLanguage(preference);
+      }).catch(error => console.debug('Studio 语言读取失败', error.message));
+    }
   }
   stateRequestPending = true;
   stateRequestStarted = started;
@@ -990,6 +1070,7 @@ async function poll() {
     sidebarTransitionPending = false;
     connectionError = e.message;
     if (state) renderState(); else renderTof();
+    unavailableSampleShown = true;
     setConnectionStatus('连接中断', 'error', connectionError);
     $('pose-status').textContent = '数据已停止';
     setArmed(false); nextControlAttempt = 0; updateControls();
@@ -1001,7 +1082,7 @@ async function poll() {
 
 setInterval(() => {
   if (state && ((!stateFresh() && !state.calibration?.active && !state.head_calibration?.active &&
-      !['数据过期', '采集异常', '连接中断'].map(translate).includes($('connection').textContent)) ||
+      !unavailableSampleShown) ||
       auxImuStatus(state.aux_imu, sampleElapsed(), connectionError).valid !== auxValid)) renderState();
 }, 100);
 
@@ -1082,7 +1163,12 @@ function applyMode() {
 
 async function init() {
   try {
-    info = await request('info'); token = info.token;
+    applySessionInfo(await request('info'));
+    if (info.studio_language && !info.studio_language.configured) {
+      const language = getStoredLanguage();
+      if (language) await saveStudioLanguage(language, true);
+      else applyStudioLanguage(info.studio_language);
+    }
     const onCameraError = message => statusToast(message, true, { source: 'camera-status' });
     cameraPreview = info.studio ? createMediaPreview({ onError: onCameraError })
       : createCameraPreview({ request, headers: requestHeaders, onError: onCameraError });

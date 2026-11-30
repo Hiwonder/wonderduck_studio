@@ -2,8 +2,10 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import copy
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from functools import partial
+import hashlib
+from http.client import HTTPException
 import json
 import logging
 from pathlib import Path
@@ -36,6 +38,7 @@ ONLINE_MODEL_DIRECTORY = "https://wonderrl.hiwonder.com.cn/download/WonderDuck/"
 DEVICE_VERSION_FILE = Path("/etc/robot/device-version.json")
 VERSION_LIMIT = 16 * 1024
 VERSION_PATTERN = re.compile(r"(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\Z")
+SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 def directory_file_url(address, name):
@@ -112,7 +115,7 @@ class OnlineModelUpdater:
         if not self.operation_lock.acquire(blocking=False):
             raise ValueError("已有模型更新正在进行")
         try:
-            with self.control_factory() as control:
+            with self._motion_control() as control:
                 self.control = control
                 try:
                     rested = self._prepare_for_update(None)
@@ -170,7 +173,64 @@ class OnlineModelUpdater:
         required = parse_versions(content, "服务器")
         return dict(status=compare_versions(current, required), current=current, required=required)
 
-    def start(self, address=None):
+    def _download(self, url, target=None, progress=None):
+        checksum = hashlib.sha256()
+        size = 0
+        try:
+            request = Request(url, headers={"Accept-Encoding": "identity"})
+            with self.opener(request, timeout=DOWNLOAD_TIMEOUT) as response:
+                raw_size = response.headers.get("Content-Length")
+                try:
+                    total = int(raw_size) if raw_size is not None else None
+                except ValueError as error:
+                    raise ValueError("服务器返回的文件大小无效") from error
+                if total is not None and total < 0:
+                    raise ValueError("服务器返回的文件大小无效")
+                if progress is not None:
+                    progress(total=total)
+                while chunk := response.read(DOWNLOAD_CHUNK_SIZE):
+                    if target is not None:
+                        target.write(chunk)
+                    checksum.update(chunk)
+                    size += len(chunk)
+                    if progress is not None:
+                        progress(downloaded=size)
+                if total is not None and size != total:
+                    raise ValueError("模型下载不完整")
+                if size == 0:
+                    raise ValueError("下载的模型为空")
+        except HTTPError as error:
+            raise ValueError(f"下载失败：HTTP {error.code}") from error
+        except (URLError, OSError, HTTPException) as error:
+            raise ValueError(f"下载失败：{error}") from error
+        return size, checksum.hexdigest()
+
+    def _model_digests(self):
+        enabled, models = self.manager._loaded()
+        if not enabled:
+            raise ValueError("实机未启用策略模型")
+        return {model["id"]: model["sha256"] for model in models}
+
+    def preview(self, address=None):
+        address = self.directory_url if address is None else address
+        compatibility = self.check(address)
+        if compatibility["status"] != "compatible":
+            return compatibility
+        current = self._model_digests()
+        updates, failed = [], []
+        for slot, filename, url in model_urls(address):
+            if slot not in current:
+                continue
+            try:
+                _, sha256 = self._download(url)
+            except ValueError as error:
+                failed.append(dict(id=slot, error=str(error)))
+                continue
+            if sha256 != current[slot]:
+                updates.append(dict(slot=slot, filename=filename, sha256=sha256, current_sha256=current[slot]))
+        return dict(**compatibility, updates=updates, failed=failed)
+
+    def start(self, address=None, *, selection=None):
         address = self.directory_url if address is None else address
         urls = model_urls(address)
         if not self.operation_lock.acquire(blocking=False):
@@ -180,6 +240,20 @@ class OnlineModelUpdater:
             if compatibility["status"] != "compatible":
                 self.operation_lock.release()
                 return {"compatibility": compatibility}
+            if selection is not None:
+                if not isinstance(selection, dict) or not selection or set(selection) - {slot for slot, _, _ in urls}:
+                    raise ValueError("请选择可更新的模型")
+                current = self._model_digests()
+                for slot, item in selection.items():
+                    if not isinstance(item, dict) or any(
+                            not isinstance(item.get(key), str) or not SHA256.fullmatch(item[key])
+                            for key in ("sha256", "current_sha256")):
+                        raise ValueError("更新列表无效，请重新检测")
+                    if current.get(slot) != item["current_sha256"]:
+                        raise ValueError("当前模型已变化，请重新检测更新")
+                    if item["sha256"] == item["current_sha256"]:
+                        raise ValueError("所选模型已是最新版本，请重新检测")
+                urls = [entry for entry in urls if entry[0] in selection]
             with self.lock:
                 job_id = uuid.uuid4().hex
                 self.job = dict(id=job_id, state="running", rest=dict(state="requesting", error=None),
@@ -187,7 +261,7 @@ class OnlineModelUpdater:
                     dict(slot=slot, filename=name, state="waiting", downloaded=0, total=None, error=None)
                     for slot, name, _ in urls
                 ])
-                worker = threading.Thread(target=self._run, args=(job_id, urls), name="model-download", daemon=True)
+                worker = threading.Thread(target=self._run, args=(job_id, urls, selection), name="model-download", daemon=True)
                 worker.start()
                 return {"job": copy.deepcopy(self.job)}
         except BaseException:
@@ -219,12 +293,19 @@ class OnlineModelUpdater:
         return status["rest_phase"], status["motion_enabled"]
 
     def _require_update_ready(self, *, rested):
-        self.control.verify()
+        if self.control is not None:
+            self.control.verify()
         phase, enabled = self._rest_status()
         if enabled or phase == "resting":
             raise ValueError("策略仍在运行或休息动作尚未结束")
         if rested and phase != "rested":
             raise ValueError("机器人已离开休息状态")
+
+    def _motion_control(self):
+        phase, enabled = self._rest_status()
+        if not enabled and phase != "resting":
+            return nullcontext()
+        return self.control_factory()
 
     def _resume(self):
         self._require_update_ready(rested=True)
@@ -288,6 +369,10 @@ class OnlineModelUpdater:
             time.sleep(REST_POLL_INTERVAL)
 
     def _prepare_for_update(self, job_id):
+        if self.control is None:
+            self._require_update_ready(rested=False)
+            self._rest(job_id, "policy_stopped")
+            return None
         try:
             if not self._begin_rest(job_id):
                 self._wait_rest()
@@ -318,12 +403,12 @@ class OnlineModelUpdater:
                     if item["state"] in ("waiting", "downloading", "downloaded"):
                         item.update(state="not_started", error=reason)
 
-    def _run(self, job_id, urls):
+    def _run(self, job_id, urls, selection):
         uncertain = False
         control = None
         control_entered = False
         try:
-            control = self.control_factory()
+            control = self._motion_control()
             self.control = control.__enter__()
             control_entered = True
             with ExitStack() as files:
@@ -336,37 +421,11 @@ class OnlineModelUpdater:
                     self._item(job_id, index, state="downloading")
                     try:
                         downloaded = files.enter_context(tempfile.TemporaryFile())
-                        request = Request(url, headers={"Accept-Encoding": "identity"})
-                        with self.opener(request, timeout=DOWNLOAD_TIMEOUT) as response:
-                            raw_size = response.headers.get("Content-Length")
-                            if raw_size is not None:
-                                try:
-                                    total = int(raw_size)
-                                except ValueError as error:
-                                    raise ValueError("服务器返回的文件大小无效") from error
-                                if total < 0:
-                                    raise ValueError("服务器返回的文件大小无效")
-                            else:
-                                total = None
-                            self._item(job_id, index, total=total)
-                            size = 0
-                            while True:
-                                chunk = response.read(DOWNLOAD_CHUNK_SIZE)
-                                if not chunk:
-                                    break
-                                downloaded.write(chunk)
-                                size += len(chunk)
-                                self._item(job_id, index, downloaded=size)
-                            if total is not None and size != total:
-                                raise ValueError("模型下载不完整")
-                            if size == 0:
-                                raise ValueError("下载的模型为空")
+                        size, sha = self._download(url, downloaded, partial(self._item, job_id, index))
+                        if selection is not None and sha != selection[slot]["sha256"]:
+                            raise ValueError("服务器模型已变化，请重新检测更新")
                         self._item(job_id, index, state="downloaded")
                         candidates.append((index, slot, filename, downloaded, size))
-                    except HTTPError as error:
-                        self._item(job_id, index, state="failed", error=f"下载失败：HTTP {error.code}")
-                    except URLError as error:
-                        self._item(job_id, index, state="failed", error=f"下载失败：{error.reason}")
                     except ValueError as error:
                         self._item(job_id, index, state="failed", error=str(error) or "下载失败")
                     except Exception as error:
@@ -389,7 +448,11 @@ class OnlineModelUpdater:
                     try:
                         downloaded.seek(0)
                         self._item(job_id, index, state="applying")
-                        result = self.manager.apply(slot, downloaded, size, filename, before_apply=before_apply)
+                        checks = {} if selection is None else {
+                            "expected_sha256": selection[slot]["sha256"],
+                            "expected_current_sha256": selection[slot]["current_sha256"],
+                        }
+                        result = self.manager.apply(slot, downloaded, size, filename, before_apply=before_apply, **checks)
                         if (not isinstance(result, dict) or result.get("status") not in ("applied", "unchanged")
                                 or result.get("model", {}).get("id") != slot):
                             raise ModelUncertainError("模型更新结果不完整，请刷新模型列表确认")
@@ -427,6 +490,8 @@ class OnlineModelUpdater:
                     self._resume_state(job_id, "skipped", "模型更新结果未知，请先检查模型状态")
                 elif rest["state"] == "policy_disabled":
                     self._resume_state(job_id, "skipped", f"{rest['error']}，策略保持停用")
+                elif rest["state"] == "policy_stopped":
+                    self._resume_state(job_id, "skipped", "策略保持停用")
                 else:
                     self._resume_state(job_id, "skipped", rest["error"] or "机器人状态未确认")
             finally:

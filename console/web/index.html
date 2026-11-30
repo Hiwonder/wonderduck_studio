@@ -67,7 +67,14 @@
       <section id="models-workspace" class="models-workspace" aria-label="模型管理" hidden>
         <div class="models-heading"><h1>模型管理</h1></div>
         <section class="models-section" aria-label="当前模型">
-          <div class="models-picker"><label class="models-select" for="models-select"><span>当前模型</span><select id="models-select" disabled><option>等待加载</option></select></label><button id="models-refresh" type="button"><i data-lucide="refresh-cw"></i><span>刷新</span></button></div>
+          <div class="models-picker">
+            <label class="models-select" for="models-select"><span>当前模型</span><select id="models-select" disabled><option>等待加载</option></select></label>
+            <div class="models-picker-actions">
+              <button id="models-refresh" type="button"><i data-lucide="refresh-cw"></i><span>刷新</span></button>
+              <button id="models-restore" type="button" title="恢复所选模型的默认版本" disabled><i data-lucide="rotate-ccw"></i><span>恢复默认</span></button>
+              <button id="models-restore-all" type="button" disabled>全部恢复默认</button>
+            </div>
+          </div>
           <h2 class="models-details-heading">当前模型信息</h2>
           <dl class="models-details">
             <div class="models-full models-compact"><dt>加载状态</dt><dd id="models-loaded">--</dd></div>
@@ -75,6 +82,7 @@
             <div class="models-full"><dt>文件大小</dt><dd id="models-size">--</dd></div>
             <div class="models-full"><dt>模型名称</dt><dd id="models-name">--</dd></div>
             <div class="models-full models-wide"><dt>当前路径</dt><dd id="models-path">--</dd></div>
+            <div class="models-full models-wide"><dt>固定入口</dt><dd id="models-entrypoint" data-i18n-skip>--</dd></div>
             <div class="models-full models-wide"><dt>SHA-256</dt><dd id="models-sha256">--</dd></div>
             <div id="models-error-row" class="models-full" hidden><dt>模型状态</dt><dd id="models-error"></dd></div>
           </dl>
@@ -91,7 +99,11 @@
           <h2>离线更新</h2>
           <div class="models-upload">
             <input id="models-file" type="file" accept=".onnx" hidden>
-            <span id="models-filename">尚未选择文件</span>
+            <span id="models-filename" role="status" hidden></span>
+            <div id="models-pending" hidden>
+              <strong>待应用模型</strong>
+              <ul id="models-pending-items"></ul>
+            </div>
             <div class="models-actions"><button id="models-choose" type="button" disabled><i data-lucide="folder-open"></i>替换模型</button><button id="models-apply" class="primary models-primary" type="button" disabled>应用更新</button></div>
           </div>
         </section>
@@ -111,7 +123,6 @@
             <form method="dialog"><button type="submit" class="primary">知道了</button></form>
           </dialog>
         </section>
-        <div class="models-restore"><button id="models-restore" type="button" disabled><i data-lucide="rotate-ccw"></i><span>恢复默认</span></button></div>
       </section>
       <section id="network-workspace" class="network-workspace" aria-label="网络管理" hidden>
         <div class="network-heading"><h1>网络管理</h1></div>
@@ -120,7 +131,10 @@
           <div><dt>无线 IP</dt><dd id="network-wireless-ip">--</dd></div>
           <div><dt>有线 IP</dt><dd id="network-wired-ip">--</dd></div>
           <div><dt>无线频段</dt><dd id="network-band">--</dd></div>
-          <div><dt>蓝牙地址</dt><dd id="network-bluetooth-address">--</dd></div>
+          <div><dt>蓝牙地址</dt><dd class="network-bluetooth">
+            <span id="network-bluetooth-address">--</span>
+            <button id="network-bluetooth-copy" type="button" title="复制蓝牙地址" aria-label="复制蓝牙地址" hidden><i data-lucide="copy" aria-hidden="true"></i></button>
+          </dd></div>
         </dl>
         <section class="network-section network-direct" aria-label="直连模式">
           <div class="network-section-heading"><h2>直连模式</h2><span id="network-hotspot-state" class="muted">--</span></div>
@@ -197,7 +211,11 @@
                   <div class="action-group" role="group" aria-label="舵机偏差"><button id="offset-read"><i data-lucide="download"></i>读取偏差</button><button id="offset-save"><i data-lucide="save"></i>保存偏差</button><button id="offset-load"><i data-lucide="folder-open"></i>加载偏差</button></div>
                   <div class="action-group" role="group" aria-label="动作播放"><div class="action-playback-row"><label class="action-loop" title="循环播放"><input id="action-loop" type="checkbox" role="switch" aria-label="循环播放"><span>循环</span></label><button id="action-run" class="primary" title="运行" aria-label="运行"><i data-lucide="play"></i><span>运行</span></button></div><button id="home-all" title="可见且未锁定的舵机回 Home 姿态" disabled><i data-lucide="house"></i>Home</button><button id="center-all" title="可见且未锁定的舵机回到 2048" disabled><i data-lucide="crosshair"></i>中位</button></div>
                   <div class="action-group" role="group" aria-label="动作文件"><button id="action-open"><i data-lucide="folder-open"></i>打开动作</button><button id="action-save"><i data-lucide="save"></i>保存动作</button><button id="action-append"><i data-lucide="files"></i>串联动作</button></div>
-                  <div class="action-group" role="group" aria-label="动作组"><select id="action-groups" aria-label="动作组" title="动作组"><option value="">选择动作组</option></select><button id="groups-refresh" title="刷新动作组"><i data-lucide="refresh-cw"></i>刷新动作组</button><button id="group-run" class="primary"><i data-lucide="play"></i><span>运行动作组</span></button></div>
+                  <div class="action-group" role="group" aria-label="动作组">
+                    <select id="action-groups" aria-label="请选择动作组" title="动作组"><option value="">选择动作组</option></select>
+                    <button id="groups-refresh" title="重新加载动作组列表" aria-label="重新加载动作组列表"><i data-lucide="refresh-cw"></i><span>刷新动作组</span></button>
+                    <button id="group-run" class="primary" title="运行所选动作组" aria-label="运行所选动作组"><i data-lucide="play"></i><span>运行动作组</span></button>
+                  </div>
                 </div>
               </div>
             </section>
@@ -207,7 +225,7 @@
             <dl class="runtime-stats">
               <div id="tof-reading" class="tof-reading" data-status="starting"><dt>TOF 距离</dt><dd><strong id="tof-distance">连接中</strong></dd></div>
               <div><dt id="bus-rate-label">总线采集</dt><dd id="bus-rate">--</dd></div><div><dt id="failures-label">失败轮次</dt><dd id="failures">--</dd></div><div><dt>IMU</dt><dd id="pose-status">等待 IMU</dd></div>
-              <div class="studio-only" hidden><dt>电池电压</dt><dd id="runtime-battery">--</dd></div><div class="studio-only" hidden><dt>最高舵机温度</dt><dd id="runtime-motor">--</dd></div>
+              <div class="studio-only" hidden><dt>电池电压</dt><dd id="runtime-battery">--</dd></div><div class="studio-only" hidden><dt title="舵机温度最大值">最高舵机温度</dt><dd id="runtime-motor">--</dd></div>
               <div class="studio-only" hidden><dt>CPU 温度</dt><dd id="runtime-cpu">--</dd></div><div class="studio-only" hidden><dt>安全状态</dt><dd id="runtime-safety">--</dd></div>
               <div><dt>存储占用</dt><dd id="runtime-storage" title="系统根分区已用 / 总量">--</dd></div><div><dt>内存占用</dt><dd id="runtime-memory" title="总内存减去可用内存 / 总量">--</dd></div>
             </dl>
@@ -226,7 +244,7 @@
               </div>
             </section>
             <section class="status-servos"><div class="section-title"><h2>舵机状态</h2><span class="muted">实时反馈</span></div>
-              <div class="status-table-scroll"><table class="status-table"><thead><tr><th>舵机</th><th>编码器</th><th>角度</th><th>速度</th><th>负载</th><th>电压</th><th>温度</th><th>状态</th><th title="位置 P / I / D">位置 PID</th><th title="过温阈值">过温阈值</th><th title="最小启动力">最小启动力</th><th title="固件版本 / 舵机版本">固件/舵机版本</th></tr></thead><tbody id="status-servo-rows"></tbody></table></div>
+              <div class="status-table-scroll"><table class="status-table"><thead><tr><th>舵机</th><th title="舵机编码器">编码器</th><th>角度</th><th>速度</th><th>负载</th><th title="舵机电压">电压</th><th title="舵机温度">温度</th><th>状态</th><th title="位置 P / I / D">位置 PID</th><th title="舵机过温阈值">过温阈值</th><th title="舵机最小启动力">最小启动力</th><th title="固件版本 / 舵机版本">固件/舵机版本</th></tr></thead><tbody id="status-servo-rows"></tbody></table></div>
             </section>
             <section id="imu-comparison" class="imu-comparison" aria-label="IMU 转换数据对比" hidden>
           <div class="section-bar"><h2>转换后 IMU 数据</h2><span class="muted">机身坐标 · 角速度 rad/s · 重力方向单位向量</span></div>
@@ -257,6 +275,24 @@
         </div>
       </section>
     </main>
+    <dialog id="models-location" aria-labelledby="models-location-title">
+      <form method="dialog">
+        <h2 id="models-location-title">替换模型</h2>
+        <div class="dialog-actions">
+          <button value="cancel">取消</button>
+          <button id="models-local" type="button">本机</button>
+          <button id="models-device" class="primary" type="button">实机</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="models-device-picker" aria-labelledby="models-device-title">
+      <form method="dialog">
+        <h2 id="models-device-title">实机模型文件</h2>
+        <label class="field">已知模型文件<select id="models-device-files"></select></label>
+        <label class="field">模型路径<input id="models-device-path" type="text" required></label>
+        <div class="dialog-actions"><button value="cancel" formnovalidate>取消</button><button value="ok" class="primary">确认</button></div>
+      </form>
+    </dialog>
     <input id="action-local-file" type="file" accept=".csv,text/csv" hidden>
     <dialog id="action-location" aria-labelledby="action-location-title">
       <form method="dialog">
@@ -288,7 +324,7 @@
         <div class="dialog-actions"><button value="cancel" formnovalidate>取消</button><button id="action-select-confirm" value="ok" class="primary">确认</button></div>
       </form>
     </dialog>
-    <dialog id="confirm"><form method="dialog"><h2 id="confirm-title"></h2><p id="confirm-text"></p><div class="dialog-actions"><button value="cancel">取消</button><button value="ok" class="primary">确认</button></div></form></dialog>
+    <dialog id="confirm"><form method="dialog"><h2 id="confirm-title"></h2><p id="confirm-text"></p><div id="confirm-details" hidden></div><div class="dialog-actions"><button value="cancel">取消</button><button value="ok" class="primary">确认</button></div></form></dialog>
     <dialog id="low-voltage-alert" role="alertdialog" aria-labelledby="low-voltage-title" aria-describedby="low-voltage-message">
       <h2 id="low-voltage-title">低电量警报</h2>
       <p id="low-voltage-message">电压过低，请及时充电。持续低压时，机器人将坐下并卸力。</p>

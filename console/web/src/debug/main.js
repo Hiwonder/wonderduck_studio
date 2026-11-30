@@ -16,7 +16,7 @@ import { createServoControls } from '../servo-controls.js';
 import { createReleaseConfirmation } from '../release-confirm.js';
 import { friendlyErrorMessage } from '../user-messages.js';
 import { createNotifications } from '../notifications.js';
-import { setLocalizedAttribute, setLocalizedText, translate } from '../../../../webpadd/web/language.js';
+import { setLanguage, setLocalizedAttribute, setLocalizedText } from '../../../../webpadd/web/language.js';
 
 const $ = (id) => document.getElementById(id);
 // The parent may show this page before it has a safe maintenance lease.
@@ -28,6 +28,7 @@ sessionStorage.setItem('console-client', client);
 let info, state, selected = 20, parameters = null, parameterId = null, armed = false, busy = false, scanBusy = false;
 let token = '', lastGood = 0;
 let connectionError = '';
+let unavailableSampleShown = false;
 let targetInitialized = false;
 let parameterReadBusy = false, parameterReadPending = false, parameterReadTimer = null, parameterRevision = 0;
 let parameterReadError = '';
@@ -125,12 +126,12 @@ async function request(path, body) {
   });
   const data = await response.json();
   if (!response.ok) {
-    if (response.status === 403 && data.error === '会话无效，请刷新页面' && path !== 'info') {
+    if (response.status === 403 && data.code === 'invalid_session') {
       await refreshSession();
       throw new Error('服务已重启，控制会话正在恢复');
     }
     throw Object.assign(new Error(data.error || `HTTP ${response.status}`), {
-      status: response.status, servoError: data.servo_error === true,
+      status: response.status, code: data.code, servoError: data.servo_error === true,
     });
   }
   if (previewOnly && path === 'info') data.readonly = true;
@@ -143,6 +144,7 @@ function refreshSession() {
     sessionRefresh = request('info').then(updated => {
       info = updated;
       token = updated.token;
+      if (updated.studio_language?.configured) setLanguage(updated.studio_language.language);
       applyMode();
       makeServoRows();
       selectServo(updated.joints.some(joint => joint.id === selected) ? selected : updated.joints[0].id);
@@ -804,7 +806,11 @@ function renderState() {
   const timeout = servoKinds.includes('timeout');
   const missing = servoKinds.filter(kind => kind === 'offline').length;
   const invalid = servoKinds.includes('invalid');
-  $('connection').textContent = connectionError ? '连接中断' : state.calibration?.active ? '标定中 · 采集暂停' : !state.online ? '采集异常' : !fresh ? '数据过期'
+  const unavailableSample = connectionError ? 'disconnected' : state.calibration?.active ? null
+    : !state.online ? 'acquisition_error' : !fresh ? 'stale' : null;
+  unavailableSampleShown = unavailableSample !== null;
+  $('connection').textContent = unavailableSample ? { disconnected: '连接中断', acquisition_error: '采集异常', stale: '数据过期' }[unavailableSample]
+    : state.calibration?.active ? '标定中 · 采集暂停'
     : faults ? '舵机故障' : communication ? '总线通信异常' : timeout ? '舵机读取超时'
       : missing === info.joints.length ? '舵机未连接' : missing ? '部分舵机未连接'
       : invalid ? '舵机数据异常' : (info.readonly ? 'robotd · 只读' : info.demo ? '演示连接' : '设备在线');
@@ -878,6 +884,7 @@ async function poll() {
   } catch (e) {
     connectionError = e.message;
     if (state) renderState();
+    unavailableSampleShown = true;
     $('connection').textContent = '连接中断'; $('status-dot').className = 'dot error';
     $('pose-status').textContent = '数据已停止';
     setArmed(false); nextControlAttempt = 0; updateControls();
@@ -888,7 +895,7 @@ async function poll() {
 }
 
 setInterval(() => {
-  if (state && !stateFresh() && !['数据过期', '采集异常', '连接中断'].map(translate).includes($('connection').textContent)) renderState();
+  if (state && !stateFresh() && !unavailableSampleShown) renderState();
 }, 100);
 
 function highlightSelectedJoint() {
@@ -916,6 +923,7 @@ function applyMode() {
 async function init() {
   try {
     info = await request('info'); token = info.token;
+    if (info.studio_language?.configured) setLanguage(info.studio_language.language);
     applyMode();
     parameterAddress = info.registers.find(r => r.writable)?.address ?? 5;
     makeServoRows(); selectServo(20); updateParameterEditor(); await renewControl(); poll();

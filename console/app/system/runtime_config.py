@@ -16,6 +16,57 @@ PALETTES = frozenset(("white_orange", "yellow_black", "black_orange", "navy"))
 DEFAULT_PALETTE = "yellow_black"
 DEFAULT_PALETTE_PATH = Path.home() / ".config" / "wonderduck-studio" / "model-palette.json"
 DEFAULT_NETWORK_ANNOUNCEMENT_PATH = Path.home() / ".config" / "wonderduck-studio" / "network-announcement.json"
+DEFAULT_LANGUAGE_PATH = Path.home() / ".config" / "wonderduck-studio" / "language.json"
+
+
+class StudioLanguageStore:
+    def __init__(self, path=DEFAULT_LANGUAGE_PATH):
+        self.path = Path(path)
+        self.lock = threading.Lock()
+        self.language = None
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            language = data.get("language") if isinstance(data, dict) else None
+            if language not in ("zh", "en"):
+                raise ValueError("Studio 语言设置无效")
+            self.language = language
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as error:
+            logging.warning("读取 Studio 语言失败：%s", error)
+
+    def snapshot(self):
+        with self.lock:
+            return dict(language=self.language or "zh", configured=self.language is not None)
+
+    def save(self, language, *, if_unset=False):
+        if language not in ("zh", "en") or type(if_unset) is not bool:
+            raise ValueError("Studio 语言设置无效")
+        with self.lock:
+            if language != self.language and (not if_unset or self.language is None):
+                write_setting(self.path, dict(language=language))
+                self.language = language
+            return dict(language=self.language, configured=True)
+
+
+def write_setting(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, name = tempfile.mkstemp(prefix=f".{path.stem}-", suffix=".tmp", dir=str(path.parent))
+    temporary = Path(name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            json.dump(data, stream, ensure_ascii=False)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 class ModelPaletteStore:
@@ -90,24 +141,7 @@ class AudioToggleStore:
         if type(enabled) is not bool:
             raise ValueError(self.invalid_message)
         with self.lock:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            descriptor, name = tempfile.mkstemp(prefix=f".{self.path.stem}-", suffix=".tmp", dir=str(self.path.parent))
-            temporary = Path(name)
-            try:
-                with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-                    json.dump(dict(enabled=enabled), stream)
-                    stream.write("\n")
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                os.replace(str(temporary), str(self.path))
-                directory = os.open(str(self.path.parent), os.O_RDONLY | os.O_DIRECTORY)
-                try:
-                    os.fsync(directory)
-                finally:
-                    os.close(directory)
-            finally:
-                if temporary.exists():
-                    temporary.unlink()
+            write_setting(self.path, dict(enabled=enabled))
             return dict(enabled=enabled)
 
 

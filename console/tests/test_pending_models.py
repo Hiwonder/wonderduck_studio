@@ -1,0 +1,236 @@
+import hashlib
+import io
+import json
+from contextlib import nullcontext
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import threading
+from types import SimpleNamespace
+import unittest
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+from unittest.mock import patch
+
+from app.models.model_management import ModelManager
+from app.models.online_update import OnlineModelUpdater
+from robot_model_deploy import deploy_model
+from server import Handler
+
+
+class StudioHandler(Handler):
+    def do_GET(self):
+        if self.path == "/api/info":
+            self.send_json(dict(token="test", studio=True, demo=False, readonly=False))
+        else:
+            super().do_GET()
+
+
+class PendingModelTests(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.motion_enabled = True
+        self.phase = "idle"
+        self.events = []
+        self.models = {}
+        self.empty_slots = []
+        self.reject = set()
+        for slot in ("walk", "ground_pick"):
+            path = self.root / f"{slot}.onnx"
+            path.write_bytes(slot.encode())
+            self.models[slot] = dict(id=slot, path=str(path), sha256=self.digest(slot.encode()), active=False)
+        self.manager = ModelManager(self.root, self.query)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), StudioHandler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        server.controller = SimpleNamespace(token="test", demo=False)
+        server.studio = True
+        server.model_manager = self.manager
+        server.online_model_updater = OnlineModelUpdater(self.manager, lambda: nullcontext(self))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{server.server_port}"
+
+    @staticmethod
+    def digest(content):
+        return hashlib.sha256(content).hexdigest()
+
+    def verify(self):
+        pass
+
+    def query(self, calls, timeout):
+        result = {}
+        for method, params in calls:
+            if method == "robot.managedModels":
+                value = dict(enabled=True, models=list(self.models.values()), empty_slots=self.empty_slots)
+            elif method == "robot.policies":
+                value = dict(rest_phase=self.phase, motion_enabled=self.motion_enabled, enabled=True, homed=True)
+            elif method == "robot.rest":
+                self.events.append("rest")
+                self.motion_enabled = False
+                self.phase = "rested"
+                value = dict(accepted=True)
+            elif method == "robot.applyModel":
+                slot = params["id"]
+                self.events.append(slot)
+                value = dict(accepted=slot not in self.reject, operation_id=slot)
+                if value["accepted"]:
+                    if params["path"] == "none":
+                        del self.models[slot]
+                        self.empty_slots.append(slot)
+                    else:
+                        if slot in self.empty_slots:
+                            self.empty_slots.remove(slot)
+                        self.models[slot] = dict(id=slot, active=False, path=params["path"],
+                                                 sha256=params["candidate_sha256"])
+            elif method == "robot.modelUpdateStatus":
+                value = dict(operation_id=params["operation_id"], state="applied")
+            elif method in ("robot.init", "robot.enable"):
+                if method == "robot.enable":
+                    self.events.append("resume")
+                    self.motion_enabled = params["on"]
+                    if self.motion_enabled:
+                        self.phase = "idle"
+                value = dict(accepted=True)
+            else:
+                raise AssertionError(method)
+            result[method] = value
+        return result
+
+    def stage(self, slot, content):
+        path = self.root / "replacement.onnx"
+        path.write_bytes(content)
+        return deploy_model(path, slot, SimpleNamespace(
+            deploy_robot=True, stage_only=True, robot_url=self.base))
+
+    def post(self, endpoint, body, content_type="application/json"):
+        request = Request(self.base + "/api/models/" + endpoint, headers={
+            "X-Console-Token": "test", "X-Console-Client": "test", "X-Studio-Workspace": "models",
+            "Content-Type": content_type,
+        }, data=json.dumps(body).encode() if content_type == "application/json" else body)
+        with urlopen(request, timeout=5) as response:
+            return json.load(response)
+
+    def apply(self, expected):
+        return self.post("apply-pending", {"pending": expected})
+
+    def test_web_upload_and_device_file_use_same_pending_list(self):
+        upload = self.post("stage?slot=walk&name=local.onnx", b"local", "application/octet-stream")
+        device = self.root / "device.onnx"
+        device.write_bytes(b"device")
+        copied = self.post("stage-device", {"slot": "ground_pick", "path": str(device)})
+        self.assertEqual([upload["status"], copied["status"]], ["staged", "staged"])
+        self.assertEqual(self.manager.list_pending(), [upload["model"], copied["model"]])
+        self.assertEqual(self.events, [])
+        self.assertTrue(self.motion_enabled)
+
+    def test_fixed_entrypoint_tracks_applied_and_default_versions(self):
+        self.manager.policies.mkdir()
+        entrypoint = self.manager.policies / "velocity.onnx"
+        entrypoint.write_bytes(b"legacy")
+        alternate = self.manager.policies / "walking.onnx"
+        alternate.write_bytes(b"walking")
+        self.assertTrue(self.manager.sync_policy_entrypoints()["walk"])
+        self.assertTrue(entrypoint.is_symlink())
+        self.assertEqual(entrypoint.read_bytes(), b"walk")
+        self.assertEqual(alternate.read_bytes(), b"walking")
+        history = self.root / "model-history" / f"{self.digest(b'legacy')}-velocity.onnx"
+        self.assertEqual(history.read_bytes(), b"legacy")
+
+        self.stage("walk", b"replacement")
+        self.assertEqual(entrypoint.read_bytes(), b"walk")
+        self.apply({"walk": self.digest(b"replacement")})
+        self.assertEqual(entrypoint.read_bytes(), b"replacement")
+        current = next(model for model in self.manager.list_models()["models"] if model["id"] == "walk")
+        self.assertEqual(current["original_name"], "replacement.onnx")
+        self.assertEqual(current["policy_entrypoint"], str(entrypoint))
+        self.assertEqual(entrypoint.resolve(), Path(current["path"]))
+
+        self.manager.defaults.mkdir()
+        default = self.manager.defaults / "walk.onnx"
+        default.write_bytes(b"factory")
+        self.post("restore", {"slot": "walk"})
+        self.assertEqual(entrypoint.read_bytes(), b"factory")
+        self.assertFalse(Path(current["path"]).exists())
+
+    def test_clearing_velstand_removes_its_fixed_entrypoint(self):
+        self.empty_slots.append("velstand")
+        self.manager.apply("velstand", io.BytesIO(b"new"), 3, "velstand-original.onnx")
+        entrypoint = self.manager.policies / "velstand.onnx"
+        self.assertEqual(entrypoint.read_bytes(), b"new")
+        self.post("restore", {"slot": "velstand"})
+        self.assertFalse(entrypoint.is_symlink())
+        self.assertFalse(entrypoint.exists())
+
+    def test_restore_all_uses_one_rest_and_resume_for_every_slot(self):
+        self.manager.defaults.mkdir()
+        (self.manager.defaults / "walk.onnx").write_bytes(b"default walk")
+        (self.manager.defaults / "ground_pick.onnx").write_bytes(b"default pick")
+        self.empty_slots.append("velstand")
+        self.manager.apply("velstand", io.BytesIO(b"new"), 3, "velstand-original.onnx")
+        self.events.clear()
+
+        result = self.post("restore-all", {})
+
+        self.assertEqual(result["items"], [
+            {"id": "walk", "status": "applied"},
+            {"id": "ground_pick", "status": "applied"},
+            {"id": "velstand", "status": "applied"},
+        ])
+        self.assertTrue(result["policy_restarted"])
+        self.assertEqual(self.events, ["rest", "walk", "ground_pick", "velstand", "resume"])
+        self.assertEqual((self.manager.policies / "velocity.onnx").read_bytes(), b"default walk")
+        self.assertEqual((self.manager.policies / "ground_pick.onnx").read_bytes(), b"default pick")
+        self.assertFalse((self.manager.policies / "velstand.onnx").is_symlink())
+
+    def test_restore_all_reports_missing_default_and_restores_other_slots(self):
+        self.manager.defaults.mkdir()
+        (self.manager.defaults / "ground_pick.onnx").write_bytes(b"default pick")
+
+        result = self.post("restore-all", {})
+
+        self.assertEqual(result["items"], [
+            {"id": "walk", "status": "failed", "error": "未配置默认模型"},
+            {"id": "ground_pick", "status": "applied"},
+        ])
+        self.assertEqual(self.events, ["rest", "ground_pick", "resume"])
+
+    def test_link_failure_keeps_previous_target_until_reconciled(self):
+        first = self.manager.apply("walk", io.BytesIO(b"first"), 5, "first.onnx")
+        entrypoint = self.manager.policies / "velocity.onnx"
+        with patch.object(self.manager, "_sync_policy_entrypoint", side_effect=OSError("link failed")):
+            updated = self.manager.apply("walk", io.BytesIO(b"second"), 6, "second.onnx")
+        self.assertIsNone(updated["model"]["policy_entrypoint"])
+        self.assertEqual(entrypoint.resolve(), Path(first["model"]["path"]))
+        self.assertEqual(entrypoint.read_bytes(), b"first")
+        self.manager.initialize_policy_entrypoints(threading.Event())
+        self.assertEqual(entrypoint.resolve(), Path(updated["model"]["path"]))
+
+    def test_uploads_survive_reopening_and_apply_with_one_rest(self):
+        self.stage("walk", b"older")
+        self.stage("walk", b"new walk")
+        self.stage("ground_pick", b"new pick")
+        self.assertEqual(self.events, [])
+        self.assertTrue(self.motion_enabled)
+        self.assertEqual(self.models["walk"]["sha256"], self.digest(b"walk"))
+        pending = ModelManager(self.root, self.query).list_pending()
+        expected = {item["id"]: item["sha256"] for item in pending}
+        self.assertEqual(expected, {"walk": self.digest(b"new walk"), "ground_pick": self.digest(b"new pick")})
+        self.assertEqual(len(list(self.manager.pending.glob("*-named-*"))), 2)
+        self.assertTrue(self.apply(expected)["policy_restarted"])
+        self.assertEqual(self.events, ["rest", "walk", "ground_pick", "resume"])
+        self.assertEqual(self.manager.list_pending(), [])
+
+    def test_expired_selection_and_failed_slot(self):
+        self.stage("walk", b"new walk")
+        self.stage("ground_pick", b"new pick")
+        with self.assertRaises(HTTPError) as rejected:
+            self.apply({"walk": self.digest(b"new walk")})
+        rejected.exception.close()
+        self.assertEqual(rejected.exception.code, 400)
+        self.assertEqual(self.events, [])
+        self.reject.add("walk")
+        response = self.apply({"walk": self.digest(b"new walk"), "ground_pick": self.digest(b"new pick")})
+        self.assertEqual([item["status"] for item in response["items"]], ["failed", "applied"])
+        self.assertEqual([item["id"] for item in self.manager.list_pending()], ["walk"])

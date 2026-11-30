@@ -56,6 +56,13 @@ def add_robot_deployment_arguments(parser):
                         help="将通过本机校验的模型更新到实机对应槽位，后台停止时下次启动生效")
     parser.add_argument("--robot-url", help="实机 Studio 地址；启用 --deploy-robot 时必须指定")
 
+    add_robot_ssh_user(parser)
+
+
+def add_robot_ssh_user(parser):
+    parser.add_argument("--robot-ssh-user", default="wonderduck",
+                        help="使用设备端接收程序时的 SSH 账号（默认 %(default)s）")
+
 
 def _base_url(value):
     try:
@@ -80,12 +87,10 @@ def _interpret_response(payload, code, *, submitted=False, unavailable_on_503=Fa
         reason = reason if isinstance(reason, str) and reason else f"HTTP {code}"
         if unavailable_on_503 and not submitted and code == 503:
             raise StudioUnavailable(f"实机模型服务不可用：{reason}")
-        if submitted and code == 400 and isinstance(detail, dict) and detail.get("uncertain") is not True and reason in (
-                "机器人拒绝休息：another control source owns the robot",
-                "机器人拒绝休息：autonomous control owns the robot"):
-            raise ModelControlConflict(reason)
         if submitted and (code >= 500 or (isinstance(detail, dict) and detail.get("uncertain") is True)):
             raise ModelDeploymentUnknown(f"模型更新结果未知：{reason}；请在实机模型管理中核对")
+        if submitted and code == 409 and isinstance(detail, dict) and detail.get("code") == "model_control_conflict":
+            raise ModelControlConflict(reason)
         raise ModelDeploymentError(f"实机模型操作失败：{reason}")
     try:
         value = json.loads(payload.decode("utf-8"))
@@ -166,6 +171,9 @@ def _model(models, slot):
     if len(matches) != 1:
         raise ModelDeploymentError(f"实机模型槽位重复：{slot}")
     model = matches[0]
+    if (slot == "velstand" and model.get("loaded") is False and model.get("active") is False
+            and model.get("path") == "" and model.get("sha256") == "" and not model.get("error")):
+        return model
     if (model.get("loaded") is not True or type(model.get("active")) is not bool
             or not isinstance(model.get("path"), str) or not Path(model["path"]).is_absolute()
             or not isinstance(model.get("sha256"), str)
@@ -184,6 +192,35 @@ def _report(status, model, base, mode=None):
     return {"status": status, "model": model}
 
 
+def _stage_robot_model(opener, base, headers, slot, blob, digest, filename):
+    pending_request = Request(base + "/api/models/pending", headers=headers)
+    pending = _response(opener, pending_request)
+    if not isinstance(pending.get("pending"), list):
+        raise ModelDeploymentError("实机 Studio 未提供模型暂存接口")
+    query = urlencode({"slot": slot, "name": filename})
+    upload = Request(base + "/api/models/stage?" + query, data=blob, method="POST",
+                     headers={**headers, "Content-Type": "application/octet-stream",
+                              "X-Model-SHA256": digest})
+    try:
+        result = _upload_response(upload)
+    except ModelDeploymentUnknown:
+        try:
+            items = _response(opener, pending_request).get("pending", [])
+        except ModelDeploymentError:
+            items = []
+        model = next((item for item in items if isinstance(item, dict) and item.get("id") == slot
+                      and item.get("name") == filename and item.get("sha256") == digest), None)
+        if model is None:
+            raise
+        result = dict(status="staged", model=model)
+    model = result.get("model")
+    if (result.get("status") != "staged" or not isinstance(model, dict)
+            or model.get("id") != slot or model.get("name") != filename or model.get("sha256") != digest):
+        raise ModelDeploymentUnknown("暂存结果无法确认，请在实机模型管理中检查待更新列表")
+    print(f"实机模型已暂存：{base}，槽位 {slot}\n"
+          f"文件：{filename}\nSHA256：{digest}\n在 Studio 模型管理中点击「应用更新」后生效。", flush=True)
+    return result
+
 def _local_receiver_path():
     return Path(__file__).resolve().with_name("model_deploy.py")
 
@@ -197,7 +234,7 @@ def _loopback(host):
         return False
 
 
-def _receiver_command(base, slot, digest=None, filename=None):
+def _receiver_command(base, slot, digest=None, filename=None, *, ssh_user="wonderduck"):
     host = urlsplit(base).hostname
     if _loopback(host):
         receiver = _local_receiver_path()
@@ -205,6 +242,8 @@ def _receiver_command(base, slot, digest=None, filename=None):
             raise ModelDeploymentError(f"设备本机模型接收程序不存在：{receiver}")
         command = [sys.executable, str(receiver)]
     else:
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", ssh_user):
+            raise ModelDeploymentError("实机 SSH 账号无效")
         arguments = ["python3", "-c", RECEIVER_BOOTSTRAP]
         arguments += ["--slot", slot]
         arguments += ["--status"] if digest is None else ["--sha256", digest]
@@ -212,7 +251,7 @@ def _receiver_command(base, slot, digest=None, filename=None):
             arguments += [f"--name={filename}"]
         return ["ssh", "-T", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15",
                 "-o", "ServerAliveCountMax=3",
-                f"wonderduck@{host}", shlex.join(arguments)]
+                f"{ssh_user}@{host}", shlex.join(arguments)]
     command += ["--slot", slot]
     command += ["--status"] if digest is None else ["--sha256", digest]
     if filename is not None:
@@ -220,9 +259,9 @@ def _receiver_command(base, slot, digest=None, filename=None):
     return command
 
 
-def _run_receiver(base, slot, *, blob=None, digest=None, filename=None):
+def _run_receiver(base, slot, *, blob=None, digest=None, filename=None, ssh_user="wonderduck"):
     submitted = digest is not None
-    command = _receiver_command(base, slot, digest, filename)
+    command = _receiver_command(base, slot, digest, filename, ssh_user=ssh_user)
     try:
         result = subprocess.run(command, input=blob, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 check=False)
@@ -264,13 +303,13 @@ def _receiver_model(payload, slot, digest, *, status):
     return model
 
 
-def _deploy_receiver(base, slot, blob, digest, filename):
+def _deploy_receiver(base, slot, blob, digest, filename, *, ssh_user):
     try:
-        result = _run_receiver(base, slot, blob=blob, digest=digest, filename=filename)
+        result = _run_receiver(base, slot, blob=blob, digest=digest, filename=filename, ssh_user=ssh_user)
         model = _receiver_model(result, slot, digest, status=("applied", "unchanged"))
     except ModelDeploymentUnknown as uncertain:
         try:
-            current = _run_receiver(base, slot)
+            current = _run_receiver(base, slot, ssh_user=ssh_user)
             model = _receiver_model(current, slot, digest, status=("current",))
         except ModelDeploymentError as error:
             raise uncertain from error
@@ -320,6 +359,7 @@ def deploy_model(path, slot, args, *, expected_sha256=None):
         raise ValueError("本机模型与已校验的 SHA256 不一致，未上传")
 
     opener = build_opener(ProxyHandler({}), _NoRedirect())
+    stage_only = getattr(args, "stage_only", False)
     try:
         info = _response(opener, Request(base + "/api/info"))
         token = info.get("token")
@@ -328,10 +368,14 @@ def deploy_model(path, slot, args, *, expected_sha256=None):
             raise ModelDeploymentError("实机未运行支持模型管理的 Studio")
         headers = {"X-Console-Token": token, "X-Console-Client": "fetch-" + uuid.uuid4().hex,
                    "X-Studio-Workspace": "models"}
+        if stage_only:
+            return _stage_robot_model(opener, base, headers, slot, blob, digest, target.name)
         model = _model(_response(opener, Request(base + "/api/models", headers=headers),
                                  unavailable_on_503=True), slot)
     except StudioUnavailable:
-        return _deploy_receiver(base, slot, blob, digest, target.name)
+        if stage_only:
+            raise
+        return _deploy_receiver(base, slot, blob, digest, target.name, ssh_user=getattr(args, "robot_ssh_user", "wonderduck"))
     if model["sha256"] == digest:
         return _report("unchanged", model, base)
     if model["active"]:
@@ -343,10 +387,9 @@ def deploy_model(path, slot, args, *, expected_sha256=None):
     try:
         result = _upload_response(upload)
     except ModelControlConflict:
-        # An older Studio may still be running after the updated receiver was
-        # installed. This particular rejection happens before model submission.
+        # Studio confirms the conflict occurred before it submitted a model.
         print("控制权被占用，正在通过设备端更新程序停止当前控制并重试……", flush=True)
-        return _deploy_receiver(base, slot, blob, digest, target.name)
+        return _deploy_receiver(base, slot, blob, digest, target.name, ssh_user=getattr(args, "robot_ssh_user", "wonderduck"))
     except ModelDeploymentUnknown as uncertain:
         print("模型请求中断，正在核对实机当前模型……", flush=True)
         current = _confirm_after_disconnect(opener, base, headers, slot, digest)
@@ -369,8 +412,11 @@ def deploy_model(path, slot, args, *, expected_sha256=None):
 def main():
     parser = argparse.ArgumentParser(description="将已有 ONNX 校验并应用到实机模型槽位。")
     parser.add_argument("model", type=Path, help="已有 ONNX 文件")
-    parser.add_argument("--slot", required=True, help="已加载的模型槽位，例如 stand 或 walk")
+    parser.add_argument("--slot", required=True, help="模型槽位，例如 stand、walk 或 velstand")
+    parser.add_argument("--stage-only", action="store_true",
+                        help="仅暂存模型，保持实机运行状态，稍后在 Studio 批量应用")
     parser.add_argument("--robot-url", required=True, help="实机 Studio 地址")
+    add_robot_ssh_user(parser)
     args = parser.parse_args()
     args.deploy_robot = True
     try:

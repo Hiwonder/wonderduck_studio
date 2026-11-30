@@ -6,12 +6,53 @@ export function createNetworkControls({ request, confirmAction, iconsRefresh, to
   let operation = false;
   let generation = 0;
   let listVersion = 0;
+  let bluetoothAddress = '';
   let lastStatusError = '', lastListError = '';
   const current = value => active && generation === value;
 
   function message(text, error = false) {
     if (text) toast(text, error);
   }
+
+  function renderBluetooth(address, fallback) {
+    bluetoothAddress = typeof address === 'string' && /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(address)
+      ? address : '';
+    element('bluetooth-address').textContent = bluetoothAddress || fallback;
+    element('bluetooth-copy').hidden = !bluetoothAddress;
+  }
+
+  async function copyBluetoothAddress() {
+    const address = bluetoothAddress;
+    if (!address) return;
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(address);
+        message('蓝牙地址已复制');
+        return;
+      } catch {
+        // Clipboard API permissions can vary between browsers.
+      }
+    }
+    // Studio is often opened over plain HTTP on the robot's local address.
+    const field = document.createElement('textarea');
+    const focused = document.activeElement;
+    field.className = 'network-copy-buffer';
+    field.value = address;
+    field.readOnly = true;
+    document.body.append(field);
+    try {
+      field.focus({ preventScroll: true });
+      field.select();
+      if (!document.execCommand('copy')) throw new Error('copy unavailable');
+      message('蓝牙地址已复制');
+    } catch {
+      message('复制蓝牙地址失败，请手动复制', true);
+    } finally {
+      field.remove();
+      focused?.focus({ preventScroll: true });
+    }
+  }
+  element('bluetooth-copy').addEventListener('click', copyBluetoothAddress);
 
   function renderNetworks(networks) {
     const list = element('list');
@@ -70,10 +111,12 @@ export function createNetworkControls({ request, confirmAction, iconsRefresh, to
       element('ap-name').textContent = hotspotSsid || '未读取';
       element('hotspot-state').textContent = status.mode === 'ap' ? '已启用' : status.mode === 'unavailable' ? '状态未知' : '未启用';
       element('wireless-ip').textContent = status.wireless_addresses.join('、') || '未分配';
-      element('wired-ip').textContent = status.wired.flatMap(device => device.addresses).join('、') || (status.wired.length ? '未连接' : '未检测到网卡');
+      const wiredIp = element('wired-ip');
+      wiredIp.textContent = status.wired.flatMap(device => device.addresses).join('、') || (status.wired.length ? '未连接' : '未检测到网卡');
+      wiredIp.title = status.wired.length ? '' : '未检测到有线网卡';
       const frequency = status.frequency_mhz;
       element('band').textContent = frequency ? `${frequency < 3000 ? '2.4 GHz' : frequency < 5925 ? '5 GHz' : '6 GHz'} · ${frequency} MHz` : '未检测到';
-      element('bluetooth-address').textContent = 'bluetooth_address' in status ? status.bluetooth_address || '未检测到' : '待重启生效';
+      renderBluetooth(status.bluetooth_address, 'bluetooth_address' in status ? '未检测到' : '待重启生效');
       if (requestListVersion === listVersion) {
         element('empty').textContent = '尚无扫描结果';
         renderNetworks(status.networks);
@@ -84,7 +127,9 @@ export function createNetworkControls({ request, confirmAction, iconsRefresh, to
         if (text !== lastStatusError) toast(text, true);
         lastStatusError = text;
         element('mode').textContent = '状态不可用';
-        for (const id of ['wireless-ip', 'wired-ip', 'band', 'bluetooth-address', 'ap-name', 'hotspot-state']) element(id).textContent = '--';
+        for (const id of ['wireless-ip', 'wired-ip', 'band', 'ap-name', 'hotspot-state']) element(id).textContent = '--';
+        element('wired-ip').removeAttribute('title');
+        renderBluetooth('', '--');
         if (requestListVersion === listVersion) {
           element('empty').textContent = '尚无扫描结果';
           renderNetworks([]);

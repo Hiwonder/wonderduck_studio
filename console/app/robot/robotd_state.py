@@ -331,7 +331,8 @@ class RobotdController:
             try:
                 sampled, observed, error = device_observation(row, now)
                 item = dict(joint, online=row["valid"], valid=row["valid"],
-                            error=error, sampled_monotonic=sampled, observed_monotonic=observed,
+                            error=error, error_code=row.get("error_code"),
+                            sampled_monotonic=sampled, observed_monotonic=observed,
                             diagnostics_available=True, torque=None, faults=[], status=None)
                 if row["valid"]:
                     raw = row.get("raw")

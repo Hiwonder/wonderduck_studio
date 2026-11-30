@@ -13,6 +13,10 @@ ACQUIRE_TIMEOUT = 5
 REST_TIMEOUT = 120
 
 
+class ModelUpdateControlConflict(ValueError):
+    """Motion control is occupied before the model update was submitted."""
+
+
 class UpdateControl:
     def __init__(self, endpoint, *, deadline=None):
         self.deadline = deadline
@@ -98,8 +102,10 @@ class UpdateControl:
                 if result.get('accepted') is True and result.get('owner') == self.source:
                     break
                 reason = result.get('reason')
-                if reason not in ('busy', 'robot_busy', 'tracking_active') or time.monotonic() >= deadline:
+                if reason not in ('busy', 'robot_busy', 'tracking_active'):
                     raise ValueError(f'无法取得模型更新控制权：{reason or "结果未确认"}')
+                if time.monotonic() >= deadline:
+                    raise ModelUpdateControlConflict(f'无法取得模型更新控制权：{reason}')
                 if reason in ('busy', 'tracking_active'):
                     self._accepted(self._call('robot.stop', {}), '无法停止当前控制')
                 time.sleep(min(.1, max(0, deadline - time.monotonic())))

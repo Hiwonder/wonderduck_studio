@@ -55,12 +55,18 @@ def _snapshot(path):
     return data, fields(after), stat.S_IMODE(after.st_mode), after.st_uid, after.st_gid
 
 
+def _empty_slot(slot, entry):
+    return slot == "velstand" and entry == {"path": "none", "sha256": ""}
+
+
 def _read_manifest(path):
     snapshot = _snapshot(path)
     value = json.loads(snapshot[0])
     if not isinstance(value, dict) or not value:
         raise ValueError("模型清单为空或格式无效")
     for slot, entry in value.items():
+        if _empty_slot(slot, entry):
+            continue
         if (not isinstance(slot, str) or not slot or not isinstance(entry, dict) or set(entry) != {"path", "sha256"}
                 or not isinstance(entry["path"], str) or not Path(entry["path"]).is_absolute()
                 or not isinstance(entry["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])):
@@ -70,6 +76,8 @@ def _read_manifest(path):
 
 def _check_files(manifest):
     for slot, entry in manifest.items():
+        if _empty_slot(slot, entry):
+            continue
         actual, _ = _file_details(Path(entry["path"]))
         if actual != entry["sha256"]:
             raise ValueError(f"当前模型文件与清单不一致：{slot}")
@@ -140,9 +148,12 @@ def _fake_robotd(root, binary, params_bytes, manifest_bytes, manifest):
                         models = result["models"]
                         if models:
                             loaded = {item.get("id"): item for item in models if isinstance(item, dict)}
-                            if len(loaded) != len(models) or set(loaded) != set(manifest):
+                            empty = {slot for slot, entry in manifest.items() if _empty_slot(slot, entry)}
+                            if (len(loaded) != len(models) or set(loaded) != set(manifest) - empty
+                                    or not empty <= set(result.get("empty_slots", []))):
                                 raise ValueError("离线校验未加载当前清单中的全部模型")
-                            for slot, expected in manifest.items():
+                            for slot in loaded:
+                                expected = manifest[slot]
                                 if (loaded[slot].get("path") != expected["path"]
                                         or loaded[slot].get("sha256") != expected["sha256"]):
                                     raise ValueError(f"离线校验加载的模型与清单不一致：{slot}")
@@ -214,9 +225,13 @@ class ModelDeployer:
         params_snapshot = _snapshot(self.params)
         manifest_snapshot, manifest = _read_manifest(self.manifest)
         if slot not in manifest:
-            raise ValueError(f"模型槽位未配置：{slot}")
+            if slot != "velstand" or payload is None:
+                raise ValueError(f"模型槽位未配置：{slot}")
+            manifest[slot] = {"path": "none", "sha256": ""}
         _check_files(manifest)
-        old = dict(id=slot, path=manifest[slot]["path"], sha256=manifest[slot]["sha256"], active=False)
+        entry = manifest[slot]
+        old_path = "" if _empty_slot(slot, entry) else entry["path"]
+        old = dict(id=slot, path=old_path, sha256=entry["sha256"], active=False)
         current = {**old, "loaded": False}
         if payload is None:
             return {"status": "current", "model": current, "mode": "offline"}
@@ -226,7 +241,8 @@ class ModelDeployer:
 
         # All validation and staging use the ordinary user's ownership and never touch a bus.
         with directory_owner(self.root):
-            with _fake_robotd(self.root, self.binary, params_snapshot[0], manifest_snapshot[0], manifest) as (endpoint, directory):
+            validation_manifest = json.dumps(manifest).encode()
+            with _fake_robotd(self.root, self.binary, params_snapshot[0], validation_manifest, manifest) as (endpoint, directory):
                 query = lambda calls, timeout=1: query_robotd(endpoint, calls, timeout)
                 candidate_manager = ModelManager(directory / "validation", query)
                 result = candidate_manager.apply(slot, io.BytesIO(payload), len(payload), filename)
@@ -274,9 +290,12 @@ class ModelDeployer:
             finally:
                 Path(staged).unlink(missing_ok=True)
             with directory_owner(self.root):
-                references = [entry["path"] for entry in manifest.values()]
-                actual_manager._sync_policy_aliases(old, manifest[slot], references)
-                actual_manager._discard_superseded(old, references)
+                models = [dict(id=model_id, path="" if _empty_slot(model_id, entry) else entry["path"],
+                               sha256=entry["sha256"]) for model_id, entry in manifest.items()]
+                actual_manager._refresh_policy_entrypoint(slot, models=models)
+                if old_path:
+                    references = [entry["path"] for entry in manifest.values()]
+                    actual_manager._discard_superseded(old, references)
             return {"status": "applied", "model": {"id": slot, "path": str(candidate), "sha256": digest,
                                                    "loaded": False, "active": False}, "mode": "offline"}
         except (OSError, ValueError) as error:

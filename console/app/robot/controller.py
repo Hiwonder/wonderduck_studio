@@ -86,7 +86,7 @@ class DemoHardware(ServoLayout):
         for joint in self.joints if include_servos else ():
             b = self.raw.get(joint["id"])
             if b is None:
-                servos.append(dict(joint, online=False, valid=False, error="未连接", observed_monotonic=sampled))
+                servos.append(dict(joint, online=False, valid=False, error="未连接", error_code="not_connected", observed_monotonic=sampled))
                 continue
             raw = int.from_bytes(b[56:58], "little")
             degrees = 180 - raw * 360 / 4096

@@ -122,10 +122,16 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
     const ids = [...new Set([...joints.map(joint => joint.id), ...frames.flatMap(frame => Object.keys(frame.positions).map(Number))])].sort((a, b) => a - b);
     head.replaceChildren(); body.replaceChildren();
     const header = document.createElement('tr');
-    for (const title of ['', '帧', '时长', ...ids.map(id => `ID ${id}`)]) {
-      const th = document.createElement('th'); th.textContent = title;
+    for (const title of ['', '帧', '时长']) {
+      const th = document.createElement('th');
+      th.textContent = title;
       if (!title) th.setAttribute('aria-label', '运行');
-      if (title.startsWith('ID ')) th.title = names.get(Number(title.slice(3))) || '文件中的舵机';
+      header.append(th);
+    }
+    for (const id of ids) {
+      const th = document.createElement('th');
+      th.textContent = `ID ${id}`;
+      th.title = names.get(id) || '文件中的舵机';
       header.append(th);
     }
     head.append(header);
@@ -214,11 +220,13 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
   function updatePlaybackButton(id, stopMode) {
     const button = $(id), mode = stopMode ? 'stop' : 'run';
     if (button.dataset.mode === mode) return;
-    const label = stopMode ? '停止' : id === 'group-run' ? '运行动作组' : '运行';
+    const groupButton = id === 'group-run';
+    const label = stopMode ? '停止' : groupButton ? '运行动作组' : '运行';
+    const accessibleLabel = groupButton && !stopMode ? '运行所选动作组' : label;
     button.dataset.mode = mode;
     button.classList.toggle('is-stopping', stopMode);
-    button.title = stopMode ? '停止后不再下发后续帧，已下发的目标继续完成' : label;
-    button.setAttribute('aria-label', label);
+    button.title = stopMode ? '停止后不再下发后续帧，已下发的目标继续完成' : accessibleLabel;
+    button.setAttribute('aria-label', accessibleLabel);
     button.innerHTML = `<i data-lucide="${stopMode ? 'square' : 'play'}"></i><span>${label}</span>`;
     iconsRefresh();
   }

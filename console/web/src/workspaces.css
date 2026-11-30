@@ -151,10 +151,11 @@ html[data-theme=dark] #debug-workspace{background:#11161b}
 @container(max-width:700px){.status-imu-layout{grid-template-columns:minmax(0,1fr);gap:16px}}
 .status-servos{display:flex;flex-direction:column;min-height:0}
 .status-servos .section-title{padding-bottom:10px}
-.status-table-scroll{overflow:auto;min-height:0;border:1px solid var(--line)}
-#status-workspace,.status-table-scroll{scrollbar-width:none}
-#status-workspace::-webkit-scrollbar,.status-table-scroll::-webkit-scrollbar{display:none}
+.status-table-scroll{overflow:auto;min-height:0;border:1px solid var(--line);scrollbar-width:thin}
+#status-workspace,.status-table-scroll:not(:lang(en)){scrollbar-width:none}
+#status-workspace::-webkit-scrollbar,.status-table-scroll:not(:lang(en))::-webkit-scrollbar{display:none}
 .status-table{width:100%;min-width:0;table-layout:fixed;font-size:12px}
+.status-table:lang(en){min-width:800px}
 .status-table th{position:sticky;top:0;z-index:1;font-size:12px}
 .status-table th,.status-table td{padding:5px 4px;height:30px;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .status-table th:nth-child(1){width:14%}.status-table th:nth-child(2){width:6%}
