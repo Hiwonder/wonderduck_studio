@@ -242,7 +242,7 @@ export function createWorkspaceController({
       const message = friendlyErrorMessage(error.message) + ' 设备操作暂不可用，请重新点击当前页面重试。';
       show(next, message, false, true);
       preview(next).catch(error => console.debug('操控预览不可用', error.message));
-      onFailure(next, error, restoring);
+      onFailure(error, restoring);
     } finally {
       if (phase === 'entering' || phase === 'restoring') phase = 'idle';
       operation = null;

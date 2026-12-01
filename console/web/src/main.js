@@ -193,10 +193,6 @@ function refreshSession() {
   return sessionRefresh;
 }
 
-function handle(id, fn) {
-  $(id).addEventListener('click', async () => { try { await fn(); } catch (error) { toast(error.message, true); } });
-}
-
 function updateControls() { servoPanel.update(); actionEditor.update(); servoDebugMode?.update(); }
 
 function setArmed(value) {
@@ -863,7 +859,7 @@ const workspaces = createWorkspaceController({
     if (state && info && (page !== 'action' || state.workspace === 'action' || !info.studio)) renderState();
     drawChart();
   },
-  onFailure(page, error, restoring) {
+  onFailure(error, restoring) {
     networkControls.setActive(false);
     modelControls.setActive(false);
     workspaceVisuals.setCalibrationActive(false);

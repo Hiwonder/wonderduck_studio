@@ -266,12 +266,6 @@ struct BrowserLowVoltage {
     triggered: bool,
 }
 
-impl BrowserStatus {
-    fn uses_roller(&self) -> bool {
-        self.last_robot_mode.as_deref() == Some("roller")
-    }
-}
-
 #[derive(Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ServerMessage {
@@ -877,7 +871,6 @@ async fn control_loop(
         }
         let (actions, generation, owner, release) = {
             let mut control = state.control.lock().await;
-            control.roller = state.status.borrow().uses_roller();
             control.wing_flap_supported = state.status.borrow().wing_flap_enabled;
             let now = Instant::now();
             control.update_head_stick(&state.status.borrow(), now);

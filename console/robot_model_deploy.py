@@ -50,15 +50,6 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def add_robot_deployment_arguments(parser):
-    """Add the same optional robot destination to each model-fetch command."""
-    parser.add_argument("--deploy-robot", action="store_true",
-                        help="将通过本机校验的模型更新到实机对应槽位，后台停止时下次启动生效")
-    parser.add_argument("--robot-url", help="实机 Studio 地址；启用 --deploy-robot 时必须指定")
-
-    add_robot_ssh_user(parser)
-
-
 def add_robot_ssh_user(parser):
     parser.add_argument("--robot-ssh-user", default="wonderduck",
                         help="使用设备端接收程序时的 SSH 账号（默认 %(default)s）")
