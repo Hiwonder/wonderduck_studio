@@ -475,7 +475,7 @@ class AuxiliaryImu:
         self.clients = {}
         self.subscription_versions = {}
         self.workspace_requests = {}
-        self.calibration = HeadCalibration(hz, store=profile_store)
+        self.calibration = HeadCalibration(store=profile_store)
         self.process = None
         self.last_progress_at = None
         self.recovery_grace_until = 0.0

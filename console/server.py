@@ -651,7 +651,7 @@ def create_controller(args, *, tof_enabled=True):
                               imu_only=workspace == "calibration")
 
         return StudioController(args.robotd_socket, args.hz, factory, demo=args.demo,
-                                status_hardware_factory=create_hardware, tof_enabled=tof_enabled)
+                                tof_enabled=tof_enabled)
     if args.robotd_socket:
         from app.robot.robotd_state import RobotdController
         return RobotdController(args.robotd_socket, args.hz, tof_enabled=tof_enabled)

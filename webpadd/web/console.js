@@ -484,24 +484,4 @@
     button.title = button.querySelector('span').textContent;
     button.querySelector('use').setAttribute('href', camera ? '#icon-control' : '#icon-camera');
   });
-  window.addEventListener('console-reveal-field', event => {
-    const field = event.detail;
-    for (const [attribute, panelAttribute] of groups) {
-      const panel = field.closest(`[${panelAttribute}]`);
-      if (panel) {
-        let value = panel.getAttribute(panelAttribute);
-        if (panelAttribute === 'data-console-panel' && value === 'vision') {
-          const source = field.closest('[data-vision-fields]')?.dataset.visionFields;
-          const current = body.dataset.consolePage;
-          value = source === 'object' ? 'person'
-            : source === 'color' && !colorPages.has(current) ? 'target'
-            : isVisionPage(current) ? current : 'target';
-        }
-        document.querySelector(`button[${attribute}="${value}"]`).click();
-      }
-    }
-    const operator = field.closest('[data-operator-reveal]');
-    if (operator) document.querySelector(`button[data-operator-tab="${operator.dataset.operatorReveal}"]`).click();
-    if (body.dataset.compactView === 'camera') { notify(); resetCompactView(); }
-  });
 })();

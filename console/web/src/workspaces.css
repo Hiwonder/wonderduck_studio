@@ -171,8 +171,6 @@ html[data-theme=dark] #debug-workspace{background:#11161b}
 .imu-readings div{display:grid;gap:4px}
 .imu-readings dt{color:var(--muted)}
 .imu-readings dd{height:34px;margin:0;overflow:hidden;line-height:17px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-.aux-imu-note{margin:0;color:var(--muted);font-size:12px}
-.aux-imu-note:not([data-kind=starting]):not([data-kind=waiting]){color:var(--red)}
 @container(max-width:700px){.status-imu-layout{grid-template-columns:minmax(0,1fr);gap:16px}}
 .status-servos{display:flex;flex-direction:column;min-height:0}
 .status-servos .section-title{padding-bottom:10px}

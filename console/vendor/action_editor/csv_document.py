@@ -3,17 +3,14 @@
 from __future__ import annotations
 
 import csv
-import hashlib
 import logging
 import os
 import re
-import sqlite3
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import quote
 
-from .models import ACTION_DURATION_RANGE_MS, ACTION_SERVO_COUNT, ActionClip, ActionFrame
+from .models import ACTION_SERVO_COUNT, ActionClip, ActionFrame
 
 ACTION_CSV_FORMAT = "hiwonder-servo-studio-action-csv-v3"
 MAX_ACTION_CSV_BYTES = 8 * 1024 * 1024
@@ -27,22 +24,8 @@ MAX_LAYOUT_COORDINATE = 1_000_000
 MAX_DIAGNOSTIC_FILENAME_LENGTH = 128
 LAYOUT_SCALE_RANGE = (50, 300)
 DEFAULT_LAYOUT_SCALE_PERCENT = 100
-LEGACY_D6A_SERVO_COUNT = 18
-LEGACY_D6A_POSITION_RANGE = (0, 1000)
-LEGACY_D6A_POSITION_CENTER = 500
-LEGACY_D6A_NATIVE_ANGLE_SPAN = 240
-TARGET_NATIVE_ANGLE_SPAN = 360
-TARGET_POSITION_MAX_EXCLUSIVE = 4096
-DEFAULT_LAYOUT_ORIGIN = (16, 16)
-DEFAULT_LAYOUT_STEP = (160, 124)
-DEFAULT_LAYOUT_COLUMNS = 4
 _SERVO_COLUMN = re.compile(r"servo:([0-9]+)\Z")
 _LAYOUT_KEY = re.compile(r"layout_servo:(\d+)")
-_LEGACY_D6A_COLUMNS = (
-    "Index",
-    "Time",
-    *[f"Servo{servo_id}" for servo_id in range(1, LEGACY_D6A_SERVO_COUNT + 1)],
-)
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -375,131 +358,3 @@ def load_action_csv(path: str | Path) -> ActionDocument:
         return document
     except (ActionCsvError, OSError, TypeError, ValueError, csv.Error) as error:
         raise _error(error, source) from None
-
-
-def _legacy_action_id(path: Path) -> int:
-    """Return the stable action ID used by the offline legacy converter."""
-    stem = path.stem
-    if stem.isdecimal():
-        numeric = int(stem)
-        if 1 <= numeric <= 0xFFFF:
-            return numeric
-    digest = hashlib.blake2s(stem.encode("utf-8"), digest_size=4).digest()
-    return int.from_bytes(digest, "big") % 0xFFFF + 1
-
-
-def _round_signed_ratio(numerator: int, denominator: int) -> int:
-    """Round a signed ratio to the nearest integer, with halves away from zero."""
-    if denominator <= 0:
-        raise ValueError("ratio denominator must be positive")
-    if numerator < 0:
-        return -((-numerator + denominator // 2) // denominator)
-    return (numerator + denominator // 2) // denominator
-
-
-def _convert_legacy_position(position: int) -> int:
-    """Map an LX pulse to the HX pulse while preserving its servo angle."""
-    minimum, maximum = LEGACY_D6A_POSITION_RANGE
-    if isinstance(position, bool) or not isinstance(position, int):
-        raise ActionCsvError("legacy servo position must be an integer")
-    if not minimum <= position <= maximum:
-        raise ActionCsvError(
-            f"legacy servo position must be in {minimum}..{maximum}"
-        )
-    # Legacy LX and current HX action coordinates increase in opposite
-    # directions. Preserve the centered span while reversing the delta.
-    # Evaluate the migration expression as an exact rational:
-    # (4096 * 240 * (lx - 500)) / (360 * 1000).
-    delta = _round_signed_ratio(
-        (position - LEGACY_D6A_POSITION_CENTER)
-        * TARGET_POSITION_MAX_EXCLUSIVE
-        * LEGACY_D6A_NATIVE_ANGLE_SPAN,
-        TARGET_NATIVE_ANGLE_SPAN * 1000,
-    )
-    converted = 2048 - delta
-    if not 0 <= converted < TARGET_POSITION_MAX_EXCLUSIVE:
-        raise ActionCsvError(f"converted servo position is outside 0..4095: {converted}")
-    return converted
-
-
-def _legacy_layout() -> tuple[tuple[int, int, int], ...]:
-    origin_x, origin_y = DEFAULT_LAYOUT_ORIGIN
-    step_x, step_y = DEFAULT_LAYOUT_STEP
-    return tuple(
-        (
-            servo_id,
-            origin_x + (index % DEFAULT_LAYOUT_COLUMNS) * step_x,
-            origin_y + (index // DEFAULT_LAYOUT_COLUMNS) * step_y,
-        )
-        for index, servo_id in enumerate(range(1, LEGACY_D6A_SERVO_COUNT + 1))
-    )
-
-
-def load_action_d6a(path: str | Path) -> ActionDocument:
-    """Load a legacy SQLite ``.d6a`` action as a current action document.
-
-    Legacy files contain 18 LX servo slots and no presentation metadata. The
-    positions are converted to HX pulses using the aligned midpoint formula,
-    while cards use the current four-column default layout.
-    """
-    source = Path(path)
-    connection: sqlite3.Connection | None = None
-    try:
-        if source.stat().st_size > MAX_ACTION_CSV_BYTES:
-            raise ActionCsvError("legacy action exceeds the size limit", code="resource_limit")
-        connection = sqlite3.connect(
-            f"file:{quote(str(source.resolve()), safe='/')}?mode=ro",
-            uri=True,
-        )
-        connection.execute("PRAGMA query_only = ON")
-        tables = connection.execute(
-            "SELECT name FROM sqlite_master "
-            "WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
-        ).fetchall()
-        if [row[0] for row in tables] != ["ActionGroup"]:
-            raise ActionCsvError("legacy database must contain only the ActionGroup table")
-        columns = tuple(
-            row[1] for row in connection.execute('PRAGMA table_info("ActionGroup")')
-        )
-        if columns != _LEGACY_D6A_COLUMNS:
-            raise ActionCsvError(
-                "legacy ActionGroup columns must be Index, Time, Servo1..Servo18"
-            )
-        selected = ", ".join(f'"{column}"' for column in _LEGACY_D6A_COLUMNS)
-        rows = connection.execute(
-            f'SELECT {selected} FROM "ActionGroup" ORDER BY "Index" ASC'
-        )
-        frames: list[ActionFrame] = []
-        previous_index = 0
-        for row_number, row in enumerate(rows, start=1):
-            if len(frames) >= MAX_ACTION_CSV_FRAMES:
-                raise ActionCsvError("legacy action has too many frames", code="resource_limit")
-            index, duration, *positions = row
-            if isinstance(index, bool) or not isinstance(index, int) or index <= previous_index:
-                raise ActionCsvError(f"legacy frame {row_number} index is invalid")
-            previous_index = index
-            if isinstance(duration, bool) or not isinstance(duration, int):
-                raise ActionCsvError(f"legacy frame {row_number} duration must be an integer")
-            if not ACTION_DURATION_RANGE_MS[0] <= duration <= ACTION_DURATION_RANGE_MS[1]:
-                raise ActionCsvError(
-                    f"legacy frame {row_number} duration must be in "
-                    f"{ACTION_DURATION_RANGE_MS[0]}..{ACTION_DURATION_RANGE_MS[1]} ms"
-                )
-            converted: list[int | None] = [None] * ACTION_SERVO_COUNT
-            for servo_index, position in enumerate(positions):
-                if position is not None:
-                    converted[servo_index] = _convert_legacy_position(position)
-            if not any(value is not None for value in converted):
-                raise ActionCsvError(f"legacy frame {row_number} has no servo targets")
-            frames.append(ActionFrame(duration, tuple(converted)))
-        if not frames:
-            raise ActionCsvError("legacy action contains no frames")
-        return ActionDocument(
-            ActionClip(_legacy_action_id(source), tuple(frames)),
-            _legacy_layout(),
-        )
-    except (ActionCsvError, OSError, TypeError, ValueError, sqlite3.Error) as error:
-        raise _error(error, source) from None
-    finally:
-        if connection is not None:
-            connection.close()

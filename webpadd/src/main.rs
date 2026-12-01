@@ -1,8 +1,7 @@
 //! `webpadd` is the lightweight LAN browser control surface.
 //!
-//! It is intentionally only an intent client: the browser can send normalized sticks and a small
-//! allowlist of actions, while `robotd` remains the only process that owns hardware and policy
-//! state.
+//! It sends browser control requests to `robotd` over IPC, serves device settings and audio,
+//! and runs vision detection on camera frames supplied by the media service.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
