@@ -193,6 +193,7 @@ def _report(status, model, base, mode=None):
 
 
 def _stage_robot_model(opener, base, headers, slot, blob, digest, filename):
+    model_id = "custom_" + hashlib.sha256(filename.encode("utf-8")).hexdigest()[:32] if slot == "custom" else slot
     pending_request = Request(base + "/api/models/pending", headers=headers)
     pending = _response(opener, pending_request)
     if not isinstance(pending.get("pending"), list):
@@ -208,16 +209,16 @@ def _stage_robot_model(opener, base, headers, slot, blob, digest, filename):
             items = _response(opener, pending_request).get("pending", [])
         except ModelDeploymentError:
             items = []
-        model = next((item for item in items if isinstance(item, dict) and item.get("id") == slot
+        model = next((item for item in items if isinstance(item, dict) and item.get("id") == model_id
                       and item.get("name") == filename and item.get("sha256") == digest), None)
         if model is None:
             raise
         result = dict(status="staged", model=model)
     model = result.get("model")
     if (result.get("status") != "staged" or not isinstance(model, dict)
-            or model.get("id") != slot or model.get("name") != filename or model.get("sha256") != digest):
+            or model.get("id") != model_id or model.get("name") != filename or model.get("sha256") != digest):
         raise ModelDeploymentUnknown("暂存结果无法确认，请在实机模型管理中检查待更新列表")
-    print(f"实机模型已暂存：{base}，槽位 {slot}\n"
+    print(f"实机模型已暂存：{base}，槽位 {model_id}\n"
           f"文件：{filename}\nSHA256：{digest}\n在 Studio 模型管理中点击「应用更新」后生效。", flush=True)
     return result
 
@@ -359,7 +360,7 @@ def deploy_model(path, slot, args, *, expected_sha256=None):
         raise ValueError("本机模型与已校验的 SHA256 不一致，未上传")
 
     opener = build_opener(ProxyHandler({}), _NoRedirect())
-    stage_only = getattr(args, "stage_only", False)
+    stage_only = slot == "custom" or getattr(args, "stage_only", False)
     try:
         info = _response(opener, Request(base + "/api/info"))
         token = info.get("token")
@@ -412,7 +413,7 @@ def deploy_model(path, slot, args, *, expected_sha256=None):
 def main():
     parser = argparse.ArgumentParser(description="将已有 ONNX 校验并应用到实机模型槽位。")
     parser.add_argument("model", type=Path, help="已有 ONNX 文件")
-    parser.add_argument("--slot", required=True, help="模型槽位，例如 stand、walk 或 velstand")
+    parser.add_argument("--slot", required=True, help="模型槽位，例如 stand、walk 或 velstand。custom 用于暂存自定义模型")
     parser.add_argument("--stage-only", action="store_true",
                         help="仅暂存模型，保持实机运行状态，稍后在 Studio 批量应用")
     parser.add_argument("--robot-url", required=True, help="实机 Studio 地址")

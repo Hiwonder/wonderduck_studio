@@ -244,6 +244,7 @@ pub(super) enum BrowserMessage {
     Action {
         name: Action,
         request_id: Option<u64>,
+        model_id: Option<String>,
     },
 }
 
@@ -279,6 +280,7 @@ pub(super) enum Action {
     SitOnLoss,
     Stop,
     Relax,
+    CustomModel,
 }
 impl Action {
     pub fn mode(self) -> Option<MotionMode> {

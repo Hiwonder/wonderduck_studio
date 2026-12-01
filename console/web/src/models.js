@@ -23,6 +23,7 @@ export function createModelControls({ request, requestHeaders, refreshSession, c
   const element = id => document.getElementById(`models-${id}`);
   let active = false, generation = 0, readSequence = 0;
   let models = [], selectedId = '', loading = false, operation = '';
+  let supportsCustom = false;
   let pending = [];
   let selectionSlot = '';
   let onlineJob = null, onlineReady = false, onlineStarting = false, onlinePolling = false;
@@ -50,18 +51,21 @@ export function createModelControls({ request, requestHeaders, refreshSession, c
     const model = selected(), busy = loading || !!operation || onlineStarting || onlineJob?.state === 'running';
     element('refresh').disabled = busy;
     element('refresh').querySelector('span').textContent = loading ? '刷新中' : '刷新';
+    element('delete').disabled = busy || !supportsUpdates() || model?.deletable !== true;
+    element('delete').querySelector('span').textContent = operation === 'delete' ? '删除中' : '删除';
     element('select').disabled = busy || !models.length;
     element('choose').disabled = busy || !model || !supportsUpdates();
-    element('file').disabled = busy || !model || !supportsUpdates();
+    element('custom').disabled = busy || !supportsCustom || !supportsUpdates();
+    element('file').disabled = selectionSlot === 'custom' ? element('custom').disabled : element('choose').disabled;
     element('apply').disabled = busy || !supportsUpdates() || !pending.length;
-    element('apply').textContent = operation === 'pending' ? '更新中' : '应用更新';
+    element('apply').querySelector('span').textContent = operation === 'pending' ? '更新中' : '应用更新';
     element('filename').hidden = operation !== 'stage';
     element('restore').disabled = busy || !supportsUpdates() || !canRestore(model);
     element('restore').querySelector('span').textContent = operation === 'restore' ? '恢复中' : '恢复默认';
     element('restore-all').disabled = busy || !supportsUpdates() || !models.some(canRestore);
-    element('restore-all').textContent = operation === 'restore-all' ? '恢复中' : '全部恢复默认';
+    element('restore-all').querySelector('span').textContent = operation === 'restore-all' ? '恢复中' : '全部恢复默认';
     element('online-update').disabled = busy || !supportsOnline() || !onlineReady;
-    element('online-update').textContent = onlineJob?.state === 'running' ? '更新中' : onlineStarting ? '检查中' : '同步更新';
+    element('online-update').querySelector('span').textContent = onlineJob?.state === 'running' ? '更新中' : onlineStarting ? '检查中' : '在线更新';
     element('online-hint').textContent = !supportsUpdates() ? '模型更新需要重启控制台服务后启用'
       : !supportsOnline() ? '在线更新需要重启控制台服务后启用'
       : onlineError ? `更新状态读取失败，正在重试：${onlineError}` : '';
@@ -74,11 +78,12 @@ export function createModelControls({ request, requestHeaders, refreshSession, c
     element('pending').hidden = !pending.length;
     const rows = pending.map(item => {
       const row = document.createElement('li');
+      const label = document.createElement('span');
+      label.textContent = item.id.startsWith('custom_') ? '自定义模型' : modelLabels[item.id] || item.id;
       const filename = document.createElement('span');
       filename.setAttribute('data-i18n-skip', '');
       filename.textContent = item.name;
-      const label = modelLabels[item.id] || item.id;
-      row.append(`${label} · `, filename);
+      row.append(label, document.createElement('br'), filename);
       return row;
     });
     element('pending-items').replaceChildren(...rows);
@@ -249,6 +254,7 @@ export function createModelControls({ request, requestHeaders, refreshSession, c
         throw new Error('模型列表格式不正确');
       }
       models = data.models;
+      supportsCustom = data.supports_custom_models === true;
       renderPending(data.pending);
       const nextId = models.some(model => model.id === selectedId) ? selectedId : models[0]?.id || '';
       selectedId = nextId;
@@ -256,6 +262,7 @@ export function createModelControls({ request, requestHeaders, refreshSession, c
     } catch (error) {
       if (!current(requestGeneration) || sequence !== readSequence) return;
       models = [];
+      supportsCustom = false;
       selectedId = '';
       renderList('模型列表不可用');
       toast(`模型列表读取失败：${error.message}`, true);
@@ -332,7 +339,7 @@ export function createModelControls({ request, requestHeaders, refreshSession, c
       errors.append(...modelFailureRows(failed));
       details.append(errors);
     }
-    const confirmed = await confirmAction('同步更新',
+    const confirmed = await confirmAction('在线更新',
       '选择要更新的模型。策略运行时，机器人会先休息，更新后再启动。',
       { details, canConfirm: () => switches.some(toggle => toggle.checked) });
     return confirmed ? Object.fromEntries(updates
@@ -375,7 +382,8 @@ export function createModelControls({ request, requestHeaders, refreshSession, c
     const slot = selectionSlot;
     selectionSlot = '';
     element('file').value = '';
-    if (!active || !slot || element('choose').disabled) return;
+    const button = slot === 'custom' ? element('custom') : element('choose');
+    if (!active || !slot || button.disabled) return;
     operation = 'stage';
     ++readSequence;
     element('filename').textContent = '正在暂存模型';
@@ -384,10 +392,39 @@ export function createModelControls({ request, requestHeaders, refreshSession, c
       const result = devicePath
         ? await writeModel('/api/models/stage-device', { slot, path: devicePath })
         : await writeModel(`/api/models/stage?${new URLSearchParams({ slot, name: file.name })}`, file, { binary: true });
-      if (result?.status !== 'staged' || result.model?.id !== slot) throw incompleteResult();
+      const id = result?.model?.id;
+      if (result?.status !== 'staged' || (slot === 'custom' ? !/^custom_[0-9a-f]{32}$/.test(id) : id !== slot)) {
+        throw incompleteResult();
+      }
       if (active) toast('模型已加入待应用列表');
     } catch (error) {
       if (active) toast(error.uncertain ? `请刷新模型列表确认：${error.message}` : `模型暂存失败：${error.message}`, true);
+    } finally {
+      operation = '';
+      if (active) refresh();
+      else updateControls();
+    }
+  }
+
+  async function deleteModel() {
+    const model = selected(), button = element('delete'), requestGeneration = generation;
+    if (!active || button.disabled || model?.deletable !== true) return;
+    const details = document.createElement('p');
+    details.textContent = modelName(model);
+    details.setAttribute('data-i18n-skip', '');
+    const confirmed = await confirmAction('删除自定义模型', '确定删除所选自定义模型？', { details });
+    if (!confirmed || !current(requestGeneration) || button.disabled || selected() !== model) return;
+    operation = 'delete';
+    ++readSequence;
+    updateControls();
+    try {
+      const result = await writeModel('/api/models/delete', { slot: model.id, sha256: model.sha256 });
+      if (result?.status !== 'deleted' || result.id !== model.id) throw incompleteResult();
+      if (current(requestGeneration)) toast(result.policy_restarted === false
+        ? '自定义模型已删除，策略保持停用' : '自定义模型已删除');
+    } catch (error) {
+      if (current(requestGeneration)) toast(error.uncertain ? `请刷新模型列表确认：${error.message}`
+        : `删除模型失败：${error.message}`, true);
     } finally {
       operation = '';
       if (active) refresh();
@@ -462,10 +499,14 @@ export function createModelControls({ request, requestHeaders, refreshSession, c
     selectedId = event.target.value;
     renderDetails();
   });
-  element('choose').addEventListener('click', () => {
-    selectionSlot = selectedId;
+  function chooseModel(slot, title) {
+    selectionSlot = slot;
+    element('location-title').textContent = title;
+    updateControls();
     element('location').showModal();
-  });
+  }
+  element('choose').addEventListener('click', () => chooseModel(selectedId, '离线更新'));
+  element('custom').addEventListener('click', () => chooseModel('custom', '自定义模型'));
   element('local').addEventListener('click', () => {
     element('location').close();
     element('file').click();
@@ -497,6 +538,7 @@ export function createModelControls({ request, requestHeaders, refreshSession, c
     if (file) stageFile(file);
   });
   element('refresh').addEventListener('click', refresh);
+  element('delete').addEventListener('click', deleteModel);
   element('apply').addEventListener('click', applyPending);
   element('restore').addEventListener('click', restoreModel);
   element('restore-all').addEventListener('click', restoreAllModels);

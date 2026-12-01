@@ -121,7 +121,11 @@ def handle(root, socket_path, command, studio_port):
         latest_order = release_order(version)
         if latest_order < current_order or (latest_order == current_order and sha256 == installed_sha256):
             return {"current": current, "version": None}
-        return {"current": current, "version": version, "sha256": sha256}
+        result = {"current": current, "version": version, "sha256": sha256}
+        release_notes = latest.get("release_notes")
+        if latest_order > current_order and isinstance(release_notes, str) and release_notes.strip():
+            result["release_notes"] = release_notes.strip()
+        return result
     if command.get("action") != "install":
         raise ValueError("更新操作无效")
     version = command.get("version")

@@ -495,7 +495,10 @@ pub(super) async fn dispatch_obstacle(
     }
 }
 
-pub(super) async fn dispatch_action(session: u64, action: Action, state: &AppState) -> ServerMessage {
+pub(super) async fn dispatch_action(session: u64, action: Action, model_id: Option<&str>, state: &AppState) -> ServerMessage {
+    if action == Action::CustomModel && !model_id.is_some_and(proto::is_custom_model_id) {
+        return action_result(action, Err("自定义模型无效".into()));
+    }
     if action == Action::Shutdown {
         if let Err(reason) = acquire_human(session, state).await {
             return action_result(action, Err(reason));
@@ -579,7 +582,7 @@ pub(super) async fn dispatch_action(session: u64, action: Action, state: &AppSta
             .await.map(|reply| proto::IntentResult { accepted: reply.accepted, reason: reply.reason });
         action_result(action, reply)
     } else {
-        perform_action(action, generation, state).await
+        run_action(action, generation, state, model_id).await
     };
     let mut control = state.control.lock().await;
     control.human_actions -= 1;
@@ -684,6 +687,10 @@ async fn drive_prepare_calls(socket: &Path, deadline: Duration) -> Result<Vec<pr
 }
 
 pub(super) async fn perform_action(action: Action, generation: u64, state: &AppState) -> ServerMessage {
+    run_action(action, generation, state, None).await
+}
+
+async fn run_action(action: Action, generation: u64, state: &AppState, model_id: Option<&str>) -> ServerMessage {
     let calls = if matches!(action, Action::PrepareDrive | Action::ManualPrepareDrive) {
         let deadline = if action == Action::ManualPrepareDrive { Duration::from_secs(2) } else { Duration::from_millis(400) };
         match drive_prepare_calls(&state.socket, deadline).await {
@@ -699,7 +706,10 @@ pub(super) async fn perform_action(action: Action, generation: u64, state: &AppS
             Err(error) => return action_result(action, Err(error)),
         }
     } else {
-        action.calls()
+        match (action, model_id) {
+            (Action::CustomModel, Some(id)) => vec![proto::Call::RobotDo(proto::DoParams { skill: id.to_owned() })],
+            _ => action.calls(),
+        }
     };
     if calls.is_empty() && !matches!(action, Action::SitOnLoss | Action::ManualPrepareDrive) {
         return action_result(action, Err("该按键未绑定动作".into()));

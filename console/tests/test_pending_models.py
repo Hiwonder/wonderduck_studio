@@ -36,6 +36,7 @@ class PendingModelTests(unittest.TestCase):
         self.events = []
         self.models = {}
         self.empty_slots = []
+        self.supports_custom_models = False
         self.reject = set()
         for slot in ("walk", "ground_pick"):
             path = self.root / f"{slot}.onnx"
@@ -63,7 +64,8 @@ class PendingModelTests(unittest.TestCase):
         result = {}
         for method, params in calls:
             if method == "robot.managedModels":
-                value = dict(enabled=True, models=list(self.models.values()), empty_slots=self.empty_slots)
+                value = dict(enabled=True, models=list(self.models.values()), empty_slots=self.empty_slots,
+                             supports_custom_models=self.supports_custom_models)
             elif method == "robot.policies":
                 value = dict(rest_phase=self.phase, motion_enabled=self.motion_enabled, enabled=True, homed=True)
             elif method == "robot.rest":
@@ -78,7 +80,8 @@ class PendingModelTests(unittest.TestCase):
                 if value["accepted"]:
                     if params["path"] == "none":
                         del self.models[slot]
-                        self.empty_slots.append(slot)
+                        if slot == "velstand":
+                            self.empty_slots.append(slot)
                     else:
                         if slot in self.empty_slots:
                             self.empty_slots.remove(slot)
@@ -124,6 +127,48 @@ class PendingModelTests(unittest.TestCase):
         self.assertEqual(self.manager.list_pending(), [upload["model"], copied["model"]])
         self.assertEqual(self.events, [])
         self.assertTrue(self.motion_enabled)
+
+    def test_custom_models_are_listed_after_the_shared_apply(self):
+        self.supports_custom_models = True
+        local_model = self.root / "first.onnx"
+        local_model.write_bytes(b"first")
+        first = deploy_model(local_model, "custom", SimpleNamespace(
+            deploy_robot=True, robot_url=self.base))["model"]
+        second = self.post("stage?slot=custom&name=second.onnx", b"second", "application/octet-stream")["model"]
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(self.manager.custom_models(), [])
+        result = self.apply({item["id"]: item["sha256"] for item in (first, second)})
+        self.assertEqual([item["status"] for item in result["items"]], ["applied", "applied"])
+        self.assertEqual(self.manager.list_pending(), [])
+        self.assertEqual(self.manager.custom_models(), [
+            {"id": item["id"], "name": item["name"]} for item in (first, second)
+        ])
+
+    def test_delete_only_removes_the_confirmed_custom_model_and_its_pending_replacement(self):
+        self.supports_custom_models = True
+        built_in = self.models["walk"].copy()
+        with self.assertRaises(HTTPError) as rejected:
+            self.post("delete", {"slot": "walk", "sha256": built_in["sha256"]})
+        self.assertEqual(rejected.exception.code, 400)
+        self.assertEqual(self.events, [])
+
+        item = self.post("stage?slot=custom&name=stand.onnx", b"custom", "application/octet-stream")["model"]
+        slot = item["id"]
+        self.apply({slot: item["sha256"]})
+        installed = Path(self.models[slot]["path"])
+        self.post("stage?slot=custom&name=stand.onnx", b"replacement", "application/octet-stream")
+        self.assertTrue(installed.is_file())
+        with self.assertRaises(HTTPError) as stale:
+            self.post("delete", {"slot": slot, "sha256": "0" * 64})
+        self.assertEqual(stale.exception.code, 400)
+        self.assertTrue(installed.is_file())
+
+        result = self.post("delete", {"slot": slot, "sha256": item["sha256"]})
+        self.assertEqual((result["status"], result["id"]), ("deleted", slot))
+        self.assertEqual(self.manager.custom_models(), [])
+        self.assertEqual(self.manager.list_pending(), [])
+        self.assertFalse(installed.exists())
+        self.assertEqual(self.models["walk"], built_in)
 
     def test_fixed_entrypoint_tracks_applied_and_default_versions(self):
         self.manager.policies.mkdir()

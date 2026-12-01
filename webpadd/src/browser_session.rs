@@ -200,7 +200,7 @@ pub(super) async fn serve(
                             input_acquire = Some(tokio::spawn(async move { acquire_human(session, &state).await }));
                         }
                     }
-                        BrowserMessage::Action { name: Action::Stop, request_id } => {
+                        BrowserMessage::Action { name: Action::Stop, request_id, .. } => {
                             // Stop uses an independent IPC path and cannot wait behind a start.
                             if stop.try_send(request_id).is_err()
                                 && output.try_send(BrowserReply {
@@ -374,7 +374,7 @@ async fn run_stop(
                 None => break,
             }
         };
-        let message = dispatch_action(session, Action::Stop, &state).await;
+        let message = dispatch_action(session, Action::Stop, None, &state).await;
         if output
             .send(BrowserReply {
                 message,
@@ -515,9 +515,9 @@ async fn handle_command(
                 leave_studio_workspace(session, request_id, return_tracking_head_home, state).await;
             output.send(BrowserReply::new(reply)).await?;
         }
-        BrowserMessage::Action { name, request_id } => {
+        BrowserMessage::Action { name, request_id, model_id } => {
             let message = if received.elapsed() <= INPUT_TTL {
-                dispatch_action(session, name, state).await
+                dispatch_action(session, name, model_id.as_deref(), state).await
             } else {
                 ServerMessage::ActionResult {
                     name,
@@ -739,7 +739,7 @@ mod tests {
                 Some(52),
             ),
         ] {
-            let BrowserMessage::Action { name, request_id } =
+            let BrowserMessage::Action { name, request_id, .. } =
                 serde_json::from_str(request).unwrap()
             else {
                 panic!("expected an action");

@@ -25,6 +25,7 @@
           <button type="button" data-workspace="models" class="studio-only" title="模型管理" hidden><i data-lucide="files"></i><span>模型管理</span></button>
           <button type="button" data-workspace="network" class="studio-only" title="网络管理" hidden><i data-lucide="wifi"></i><span>网络管理</span></button>
           <button type="button" data-workspace="system" class="studio-only" title="系统设置" hidden><i data-lucide="settings"></i><span>系统设置</span></button>
+          <button type="button" data-workspace="feedback" class="studio-only" title="反馈建议" hidden><i data-lucide="message-square"></i><span>反馈建议</span></button>
         </nav>
       </div>
       <div class="sidebar-footer">
@@ -71,8 +72,9 @@
             <label class="models-select" for="models-select"><span>当前模型</span><select id="models-select" disabled><option>等待加载</option></select></label>
             <div class="models-picker-actions">
               <button id="models-refresh" type="button"><i data-lucide="refresh-cw"></i><span>刷新</span></button>
+              <button id="models-delete" type="button" disabled><i data-lucide="trash-2"></i><span>删除</span></button>
               <button id="models-restore" type="button" title="恢复所选模型的默认版本" disabled><i data-lucide="rotate-ccw"></i><span>恢复默认</span></button>
-              <button id="models-restore-all" type="button" disabled>全部恢复默认</button>
+              <button id="models-restore-all" type="button" disabled><i data-lucide="rotate-ccw"></i><span>全部恢复默认</span></button>
             </div>
           </div>
           <h2 class="models-details-heading">当前模型信息</h2>
@@ -95,28 +97,27 @@
             <div id="models-default-error-row" class="models-full" hidden><dt>默认模型状态</dt><dd id="models-default-error"></dd></div>
           </dl>
         </section>
-        <section class="models-section" aria-label="离线更新">
-          <h2>离线更新</h2>
-          <div class="models-upload">
-            <input id="models-file" type="file" accept=".onnx" hidden>
+        <section class="models-section" aria-labelledby="models-update-heading">
+          <h2 id="models-update-heading">模型更新</h2>
+          <input id="models-file" type="file" accept=".onnx" hidden>
+          <div class="models-actions">
+            <button id="models-choose" type="button" disabled><i data-lucide="folder-open"></i><span>离线更新</span></button>
+            <button id="models-online-update" class="primary models-primary" type="button" disabled><i data-lucide="download"></i><span>在线更新</span></button>
+            <button id="models-custom" type="button" disabled><i data-lucide="file-plus"></i><span>自定义模型</span></button>
+            <button id="models-apply" class="primary models-primary" type="button" disabled><i data-lucide="check"></i><span>应用更新</span></button>
+          </div>
+          <div class="models-update-status">
             <span id="models-filename" role="status" hidden></span>
             <div id="models-pending" hidden>
               <strong>待应用模型</strong>
               <ul id="models-pending-items"></ul>
             </div>
-            <div class="models-actions"><button id="models-choose" type="button" disabled><i data-lucide="folder-open"></i>替换模型</button><button id="models-apply" class="primary models-primary" type="button" disabled>应用更新</button></div>
-          </div>
-        </section>
-        <section class="models-section" aria-label="在线更新">
-          <h2>在线更新</h2>
-          <div class="models-online-controls">
-            <button id="models-online-update" class="primary models-primary" type="button" disabled>同步更新</button>
             <div id="models-online-progress" class="models-online-progress" hidden>
               <div id="models-online-summary" role="status"></div>
               <progress id="models-online-bar" max="6" value="0" aria-label="模型更新总体进度"></progress>
             </div>
+            <p id="models-online-hint" class="models-online-hint" role="status"></p>
           </div>
-          <p id="models-online-hint" class="models-online-hint" role="status"></p>
           <dialog id="models-online-result" aria-labelledby="models-result-title">
             <h2 id="models-result-title">模型更新结果</h2>
             <ul id="models-result-items"></ul>
@@ -156,6 +157,40 @@
             <div class="network-section-heading"><h3>Wi-Fi 列表</h3><button id="network-scan" type="button" title="扫描附近 Wi-Fi"><i data-lucide="refresh-cw"></i><span>扫描</span></button></div>
             <div id="network-list" class="network-list"></div>
             <p id="network-empty" class="network-empty">尚无扫描结果</p>
+          </div>
+        </section>
+      </section>
+      <section class="feedback-workspace" data-workspace-panel="feedback" aria-labelledby="feedback-heading" hidden>
+        <div class="workspace-heading"><h1 id="feedback-heading">反馈建议</h1></div>
+        <p>遇到问题、有改进建议或想请求新功能时，请在对应仓库提交 Issue。也欢迎通过 Pull Request（PR）贡献代码。无法访问 GitHub 时，可以使用 Gitee。</p>
+        <section class="feedback-repository" aria-labelledby="feedback-runtime">
+          <h2 id="feedback-runtime">wonderduck</h2>
+          <p>实机控制、板级适配、安装与部署。</p>
+          <div class="feedback-links">
+            <a href="https://github.com/Hiwonder/wonderduck/issues" target="_blank" rel="noopener">GitHub Issues</a>
+            <a href="https://github.com/Hiwonder/wonderduck/pulls" target="_blank" rel="noopener">GitHub Pull Requests</a>
+            <a href="https://gitee.com/hiwonder_official/wonderduck/issues" target="_blank" rel="noopener">Gitee Issues</a>
+            <a href="https://gitee.com/hiwonder_official/wonderduck/pulls" target="_blank" rel="noopener">Gitee Pull Requests</a>
+          </div>
+        </section>
+        <section class="feedback-repository" aria-labelledby="feedback-studio">
+          <h2 id="feedback-studio">wonderduck_studio</h2>
+          <p>网页控制台、设备状态、动作编辑与模型管理。</p>
+          <div class="feedback-links">
+            <a href="https://github.com/Hiwonder/wonderduck_studio/issues" target="_blank" rel="noopener">GitHub Issues</a>
+            <a href="https://github.com/Hiwonder/wonderduck_studio/pulls" target="_blank" rel="noopener">GitHub Pull Requests</a>
+            <a href="https://gitee.com/hiwonder_official/wonderduck_studio/issues" target="_blank" rel="noopener">Gitee Issues</a>
+            <a href="https://gitee.com/hiwonder_official/wonderduck_studio/pulls" target="_blank" rel="noopener">Gitee Pull Requests</a>
+          </div>
+        </section>
+        <section class="feedback-repository" aria-labelledby="feedback-rl">
+          <h2 id="feedback-rl">wonderduck_rl</h2>
+          <p>强化学习训练、仿真与策略模型导出。</p>
+          <div class="feedback-links">
+            <a href="https://github.com/Hiwonder/wonderduck_rl/issues" target="_blank" rel="noopener">GitHub Issues</a>
+            <a href="https://github.com/Hiwonder/wonderduck_rl/pulls" target="_blank" rel="noopener">GitHub Pull Requests</a>
+            <a href="https://gitee.com/hiwonder_official/wonderduck_rl/issues" target="_blank" rel="noopener">Gitee Issues</a>
+            <a href="https://gitee.com/hiwonder_official/wonderduck_rl/pulls" target="_blank" rel="noopener">Gitee Pull Requests</a>
           </div>
         </section>
       </section>
@@ -277,7 +312,7 @@
     </main>
     <dialog id="models-location" aria-labelledby="models-location-title">
       <form method="dialog">
-        <h2 id="models-location-title">替换模型</h2>
+        <h2 id="models-location-title">离线更新</h2>
         <div class="dialog-actions">
           <button value="cancel">取消</button>
           <button id="models-local" type="button">本机</button>

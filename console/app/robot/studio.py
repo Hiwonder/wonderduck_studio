@@ -18,7 +18,8 @@ from app.robot.workspace_rest import ensure_rest
 SERVO_WORKSPACES = frozenset(("action", "debug"))
 MAINTENANCE_WORKSPACES = SERVO_WORKSPACES | {"calibration"}
 AUTOMATIC_WORKSPACES = frozenset(("target", "pickup", "line", "person", "maze"))
-WORKSPACES = MAINTENANCE_WORKSPACES | AUTOMATIC_WORKSPACES | frozenset(("status", "control", "system", "network", "models"))
+WORKSPACES = (MAINTENANCE_WORKSPACES | AUTOMATIC_WORKSPACES
+              | frozenset(("status", "control", "system", "network", "models", "feedback")))
 MANUAL_DISABLED_WORKSPACES = MAINTENANCE_WORKSPACES | frozenset(("status",))
 REST_WORKSPACES = MAINTENANCE_WORKSPACES | frozenset(("status",))
 OBSERVATION_WORKSPACES = REST_WORKSPACES

@@ -37,12 +37,22 @@ class SoftwareUpdateTests(unittest.TestCase):
             with self.subTest(current_digest=current_digest), \
                     patch.object(software_update, "software_build", return_value=("0.1.5", current_digest)), \
                     patch.object(software_update, "run_updater",
-                                 return_value=json.dumps({"version": "0.1.5", "sha256": installed})):
+                                 return_value=json.dumps({"version": "0.1.5", "sha256": installed,
+                                                          "release_notes": "Notes for this version"})):
                 result = software_update.handle(Path("/robot"), "/run/robotd.sock",
                                                 {"action": "check", "language": "zh"}, 8090)
             self.assertEqual(result["version"], expected_version)
+            self.assertNotIn("release_notes", result)
             if expected_version:
                 self.assertEqual(result["sha256"], installed)
+
+    def test_new_version_includes_release_notes(self):
+        latest = {"version": "0.1.5", "sha256": "b" * 64, "release_notes": "First change\nSecond change"}
+        with patch.object(software_update, "software_build", return_value=("0.1.4", "a" * 64)), \
+                patch.object(software_update, "run_updater", return_value=json.dumps(latest)):
+            result = software_update.handle(Path("/robot"), "/run/robotd.sock",
+                                            {"action": "check", "language": "en"}, 8090)
+        self.assertEqual(result, {"current": "0.1.4", **latest})
 
     def test_reinstall_is_bound_to_the_confirmed_build(self):
         requested = "b" * 64

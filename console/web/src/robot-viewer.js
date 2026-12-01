@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { modelConfigUrl } from './model-resource.js';
+import { modelConfigUrl, wingModelConfigUrl } from './model-resource.js';
 import { createViewerEnvironment } from './viewer-environment.js';
 import { createModelPaletteControl } from './model-palette.js';
 import { centerTrunkOnPlatform, createFootHeightAligner, positionForPose } from './ground-placement.js';
@@ -232,7 +232,9 @@ export function createRobotViewer({ request, toast, context }) {
   async function loadModel() {
     if (!renderer) return;
     try {
-      const response = await fetch(modelConfigUrl);
+      const hardwareVersion = context().info?.device_versions?.hardware_version;
+      const configUrl = /^1\.1\.\d+$/.test(hardwareVersion) ? wingModelConfigUrl : modelConfigUrl;
+      const response = await fetch(configUrl);
       if (!response.ok) throw new Error('模型配置读取失败');
       const config = await response.json();
       const gltf = await new GLTFLoader().loadAsync(`/assets/imu-viewer-resources/${config.model}`);

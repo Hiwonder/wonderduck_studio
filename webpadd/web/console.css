@@ -1447,6 +1447,7 @@ body[data-console-page="status"] .status-panel { grid-column: 1; grid-row: 1; }
 .control-runtime dd.warn { color: #e8ad71; }
 .control-runtime dd.bad { color: #ea9690; }
 .control-action-library { min-width: 0; }
+.control-action-library > select { min-width: 0; min-height: 38px; text-overflow: ellipsis; }
 .control-action-picker { position: relative; min-width: 0; }
 .control-action-picker > button { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; min-width: 0; min-height: 38px; padding: 6px 9px; text-align: left; }
 .control-action-picker > button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

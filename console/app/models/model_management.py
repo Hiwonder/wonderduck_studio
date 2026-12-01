@@ -31,6 +31,7 @@ POLICY_ENTRYPOINTS = {
 CHUNK_SIZE = 1024 * 1024
 RPC_TIMEOUT = 5
 OPERATION_TIMEOUT = 120
+CUSTOM_MODEL_ID = re.compile(r"custom_[0-9a-f]{32}")
 
 
 class ModelUncertainError(RuntimeError):
@@ -87,8 +88,9 @@ class ModelManager:
         response = self.query(((method, params),), timeout=RPC_TIMEOUT)
         return response[method]
 
-    def _loaded(self):
-        result = self._rpc("robot.managedModels", {})
+    def _loaded(self, result=None):
+        if result is None:
+            result = self._rpc("robot.managedModels", {})
         if type(result.get("enabled")) is not bool or not isinstance(result.get("models"), list):
             raise ValueError("robotd 模型列表格式无效")
         models = result["models"]
@@ -109,10 +111,12 @@ class ModelManager:
         empty_models = [dict(id=slot, path="", sha256="", active=False) for slot in empty_slots]
         return result["enabled"], models + empty_models
 
-    def _lookup(self, slot, models):
+    def _lookup(self, slot, models, *, allow_new_custom=False):
         if not isinstance(slot, str) or not slot:
             raise ValueError("模型选项无效")
         model = next((item for item in models if item["id"] == slot), None)
+        if model is None and allow_new_custom and CUSTOM_MODEL_ID.fullmatch(slot):
+            return dict(id=slot, path="", sha256="", active=False)
         if model is None:
             raise ValueError("该模型当前未加载")
         return model
@@ -152,7 +156,7 @@ class ModelManager:
                     error = "模型文件与已加载内容不一致"
             except OSError as exc:
                 error = f"无法读取已加载模型文件：{exc}"
-        if slot != "velstand":
+        if slot != "velstand" and not CUSTOM_MODEL_ID.fullmatch(slot):
             try:
                 default_sha, default_size = _file_details(default_path)
             except FileNotFoundError:
@@ -165,15 +169,22 @@ class ModelManager:
         is_default = not loaded if slot == "velstand" else (sha == default_sha if default_sha else None)
         return dict(id=slot, name=original_name or slot_name, original_name=original_name, path=model["path"], loaded=loaded,
                     active=model["active"], sha256=sha, size=size, error=error, policy_entrypoint=entrypoint,
+                    deletable=loaded and CUSTOM_MODEL_ID.fullmatch(slot) is not None,
                     default_path=str(default_path) if default_sha else None,
                     default_name=slot_name if default_sha else None,
                     default_sha256=default_sha, default_size=default_size, default_error=default_error,
                     is_default=is_default)
 
     def list_models(self):
-        enabled, models = self._loaded()
+        result = self._rpc("robot.managedModels", {})
+        enabled, models = self._loaded(result)
         return dict(enabled=enabled, models=[self._describe(model) for model in models],
-                    pending=self.list_pending())
+                    pending=self.list_pending(), supports_custom_models=result.get("supports_custom_models") is True)
+
+    def custom_models(self):
+        _, models = self._loaded()
+        return [{"id": model["id"], "name": self._known_name(model) or model["id"]}
+                for model in models if model["path"] and CUSTOM_MODEL_ID.fullmatch(model["id"])]
 
     def list_pending(self):
         return [self._pending_summary(slot, entry) for slot, entry in self._read_pending().items()]
@@ -224,10 +235,16 @@ class ModelManager:
                 not isinstance(expected_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_sha256)):
             raise ValueError("模型 SHA-256 无效")
         with self._pending_operation():
-            enabled, models = self._loaded()
+            result = self._rpc("robot.managedModels", {})
+            enabled, models = self._loaded(result)
             if not enabled:
                 raise ValueError("实机未启用策略模型")
-            self._lookup(slot, models)
+            if slot == "custom":
+                if result.get("supports_custom_models") is not True:
+                    raise ValueError("当前控制服务不支持自定义模型")
+                slot = "custom_" + hashlib.sha256(filename.encode("utf-8")).hexdigest()[:32]
+            else:
+                self._lookup(slot, models)
             pending = self._read_pending()
             candidate, sha = self._stage(slot, source, length, filename, root=self.pending)
             try:
@@ -269,7 +286,8 @@ class ModelManager:
             try:
                 with self._pending_path(slot, entry).open("rb") as source:
                     result = self.apply(slot, source, entry["size"], entry["name"],
-                                        before_apply=before_apply, expected_sha256=entry["sha256"])
+                                        before_apply=before_apply, expected_sha256=entry["sha256"],
+                                        allow_new_custom=True)
             except ValueError as error:
                 items.append(dict(id=slot, status="failed", error=str(error)))
             else:
@@ -505,14 +523,14 @@ class ModelManager:
             logging.warning("启动时无法同步固定模型入口：%s", error)
 
     def apply(self, slot, source, length, filename=None, before_apply=None, *, expected_sha256=None,
-              expected_current_sha256=None):
+              expected_current_sha256=None, allow_new_custom=False):
         if type(length) is not int or length <= 0:
             raise ValueError("模型文件为空")
         if filename is not None:
             filename = _filename(filename)
         with self.lock:
             _, models = self._loaded()
-            old = self._lookup(slot, models)
+            old = self._lookup(slot, models, allow_new_custom=allow_new_custom)
             if expected_current_sha256 is not None and old["sha256"] != expected_current_sha256:
                 raise ValueError("当前模型已变化，请重新检测更新")
             candidate, sha = self._stage(slot, source, length, filename)
@@ -533,9 +551,28 @@ class ModelManager:
             old = self._lookup(slot, models)
             return self._restore(old, before_apply)
 
+    def delete(self, slot, expected_sha256, model_operation):
+        if not isinstance(slot, str) or not CUSTOM_MODEL_ID.fullmatch(slot):
+            raise ValueError("只能删除自定义模型")
+        if not isinstance(expected_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
+            raise ValueError("模型 SHA-256 无效")
+        with self._pending_operation():
+            with model_operation() as (before_apply, policy_restarted):
+                with self.lock:
+                    _, models = self._loaded()
+                    old = self._lookup(slot, models)
+                    if old["sha256"] != expected_sha256:
+                        raise ValueError("模型已变化，请刷新后重试")
+                    pending = self._read_pending()
+                    result = self._apply_candidate(old, None, "", before_apply)
+                    if slot in pending:
+                        self._save_pending(pending, slot)
+            return {**result, "policy_restarted": policy_restarted}
+
     def restore_all(self, before_apply):
         with self.lock:
             _, models = self._loaded()
+            models = [model for model in models if not CUSTOM_MODEL_ID.fullmatch(model["id"])]
             if not models:
                 raise ValueError("没有可恢复的模型槽位")
             items = []
@@ -574,6 +611,8 @@ class ModelManager:
         return self._apply_candidate(old, candidate, sha, before_apply)
 
     def _apply_candidate(self, old, candidate, sha, before_apply=None):
+        deleting = candidate is None and CUSTOM_MODEL_ID.fullmatch(old["id"]) is not None
+
         def discard_candidate():
             if candidate is not None:
                 self._remove_candidate(candidate)
@@ -631,9 +670,17 @@ class ModelManager:
             time.sleep(.25)
         try:
             _, models = self._loaded()
-            current = self._lookup(old["id"], models)
+            if deleting:
+                if state != "applied" or any(model["id"] == old["id"] for model in models):
+                    raise ValueError("模型仍在已加载列表中")
+            else:
+                current = self._lookup(old["id"], models)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise ModelUncertainError("模型更新后无法读取当前状态，请刷新模型列表确认") from exc
+        if deleting:
+            references = [model["path"] for model in models if model["path"]]
+            self._discard_superseded(old, references)
+            return dict(status="deleted", id=old["id"])
         candidate_path = str(candidate) if candidate is not None else ""
         if current["sha256"] != sha or (state == "applied" and current["path"] != candidate_path):
             raise ModelUncertainError("模型更新后的状态不匹配，请刷新模型列表确认")

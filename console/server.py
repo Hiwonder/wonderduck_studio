@@ -468,6 +468,10 @@ class Handler(BaseHTTPRequestHandler):
                         result = manager.apply(command.get("slot"), source, size, name, before_apply=verify)
                 self.send_json({**result, "policy_restarted": policy_restarted})
                 return
+            if path == "/api/models/delete":
+                manager = self.model_manager()
+                self.send_json(manager.delete(command.get("slot"), command.get("sha256"), self.model_operation))
+                return
             if path == "/api/models/restore":
                 manager = self.model_manager()
                 with self.model_operation() as (before_apply, policy_restarted):
@@ -536,6 +540,9 @@ class Handler(BaseHTTPRequestHandler):
                 operation = command.get("operation")
                 if operation == "list":
                     result = self.server.action_documents.handle(dict(operation="list"))
+                elif operation == "list-models":
+                    manager = getattr(self.server, "model_manager", None)
+                    result = dict(models=manager.custom_models() if manager is not None else [])
                 elif operation == "start":
                     document = self.server.action_documents.handle(
                         dict(operation="load", name=command.get("name")))["document"]

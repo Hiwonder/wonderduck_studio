@@ -1,6 +1,6 @@
-import { createIcons, Bot, Power, PowerOff, Menu, PanelLeftClose, Crosshair, Play, SlidersHorizontal, LayoutGrid, RotateCcw, Undo2,
+import { createIcons, Bot, Power, PowerOff, Menu, PanelLeftClose, Crosshair, Play, SlidersHorizontal, LayoutGrid, RotateCcw, Undo2, Check, FilePlus,
   Lock, LockOpen, Plus, Minus, ListPlus, RefreshCw, Download, Trash2, ArrowUp, ArrowDown, ChevronUp, ChevronDown, ChevronLeft, ChevronRight,
-  FlipHorizontal2, FolderOpen, Files, Save, Square, House, Activity, Gauge, Gamepad2, Eye, EyeOff, HandHelping, Footprints, UserRoundSearch, Radar, Settings, Wrench, Wifi, Radio, Battery, BatteryLow, Languages, Copy } from 'lucide';
+  FlipHorizontal2, FolderOpen, Files, Save, Square, House, Activity, Gauge, Gamepad2, Eye, EyeOff, HandHelping, Footprints, UserRoundSearch, Radar, Settings, MessageSquare, Wrench, Wifi, Radio, Battery, BatteryLow, Languages, Copy } from 'lucide';
 import { SAMPLE_MAX_AGE_MS, SERVO_STATUS_MAX_AGE_MS, INDEPENDENT_IMU_MAX_AGE_MS, auxImuStatus, deviceFresh, imuFresh, imuTraceContinues, sampleFresh, servoStatus, tofStatus } from './state-status.js';
 import './style.css';
 import './simple-controls.css';
@@ -62,9 +62,9 @@ function advanceHeadSubscription() {
 const samples = [], auxSamples = [];
 const fmt = (n, digits = 1) => Number.isFinite(n) ? n.toFixed(digits) : '--';
 const iconsRefresh = () => {
-  createIcons({ icons: { Bot, Power, PowerOff, Menu, PanelLeftClose, Crosshair, Play,
+  createIcons({ icons: { Bot, Power, PowerOff, Menu, PanelLeftClose, Crosshair, Play, Check, FilePlus,
     SlidersHorizontal, LayoutGrid, RotateCcw, Undo2, Lock, LockOpen, Plus, Minus, ListPlus, RefreshCw, Download, Trash2, ArrowUp, ArrowDown, ChevronUp, ChevronDown, ChevronLeft, ChevronRight,
-    FlipHorizontal2, FolderOpen, Files, Save, Square, House, Activity, Gauge, Gamepad2, Eye, EyeOff, HandHelping, Footprints, UserRoundSearch, Radar, Settings, Wrench, Wifi, Radio, Battery, BatteryLow, Languages, Copy }, attrs: { 'stroke-width': 1.8 } });
+    FlipHorizontal2, FolderOpen, Files, Save, Square, House, Activity, Gauge, Gamepad2, Eye, EyeOff, HandHelping, Footprints, UserRoundSearch, Radar, Settings, MessageSquare, Wrench, Wifi, Radio, Battery, BatteryLow, Languages, Copy }, attrs: { 'stroke-width': 1.8 } });
   // Lucide retains this attribute on rendered SVGs and would otherwise replace them again.
   document.querySelectorAll('svg[data-lucide]').forEach(icon => icon.removeAttribute('data-lucide'));
 };
@@ -468,6 +468,25 @@ function showUpdateStatus(job, restoring) {
   }
 }
 
+function softwareReleaseNotes(text) {
+  const section = document.createElement('section');
+  section.className = 'software-release-notes';
+  const title = document.createElement('h3');
+  title.id = 'software-release-notes-title';
+  title.textContent = '版本发布说明';
+  const notes = document.createElement('div');
+  notes.className = 'software-release-notes-body';
+  if (text) {
+    notes.setAttribute('data-i18n-skip', '');
+    notes.setAttribute('role', 'region');
+    notes.setAttribute('aria-labelledby', title.id);
+    notes.tabIndex = 0;
+  }
+  notes.textContent = text || '该版本未提供发布说明';
+  section.append(title, notes);
+  return section;
+}
+
 async function checkSoftwareUpdate(backupId = null) {
   if (workspaces.current !== 'system' || workspaces.busy || softwareUpdateBusy || !info?.supports_software_update) return;
   const language = getLanguage();
@@ -482,17 +501,20 @@ async function checkSoftwareUpdate(backupId = null) {
       operation = { action: 'rollback', language, backup_id: backupId };
     } else {
       toast('正在检查软件更新', false, { routine: true });
-      const { current, version: candidate, sha256 } = await request('software-update', { action: 'check', language }, 50000);
+      const { current, version: candidate, sha256, release_notes: releaseNotes } =
+        await request('software-update', { action: 'check', language }, 50000);
       if (!candidate) {
         toast('当前已是最新版本');
         return;
       }
       version = candidate;
       if (workspaces.current !== 'system' || workspaces.busy) return;
-      const message = version === current
+      const sameVersion = version === current;
+      const message = sameVersion
         ? '发现 ' + version + ' 的新构建，是否更新？'
         : '发现新版本 ' + version + '，是否更新？';
-      if (!await confirmAction('软件更新', message)) return;
+      const details = sameVersion ? null : softwareReleaseNotes(releaseNotes);
+      if (!await confirmAction('软件更新', message, { details })) return;
       operation = { action: 'install', language, version, sha256 };
     }
     if (workspaces.current !== 'system' || workspaces.busy) return;
@@ -546,7 +568,7 @@ async function controlAction(event) {
       throw new Error('请先打开运动控制');
     }
     let result;
-    if (operation === 'list') {
+    if (operation === 'list' || operation === 'list-models') {
       result = await request('control-actions', { operation });
     } else if (operation === 'stop') {
       result = await stopControlAction();
@@ -821,6 +843,7 @@ const workspaces = createWorkspaceController({
     highlightSelectedJoints();
   },
   onReady(page, restoring) {
+    if (page === 'control') notifyFrames('studio-custom-models');
     networkControls.setActive(page === 'network');
     modelControls.setActive(page === 'models');
     workspaceVisuals.setCalibrationActive(page === 'calibration');

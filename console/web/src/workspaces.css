@@ -126,6 +126,31 @@ html[data-theme=dark] #debug-workspace{background:#11161b}
 .workspace-heading{min-height:42px;margin-bottom:12px}
 .workspace-heading h1{font-size:var(--heading-page)}
 .workspace-heading p{margin:3px 0 0;color:var(--muted);font-size:12px}
+.feedback-workspace {
+  position: relative;
+  max-width: 720px;
+  padding: calc(var(--topbar-inset) + var(--topbar-height) + 6px) clamp(12px, 3vw, 32px) 24px;
+}
+.feedback-workspace .workspace-heading { margin-bottom: 4px; }
+.feedback-workspace p {
+  margin: 0 0 14px;
+  color: var(--muted);
+  line-height: 1.65;
+}
+.feedback-repository {
+  padding-block: 14px;
+  border-top: 1px solid var(--line);
+}
+.feedback-repository h2 { margin-bottom: 8px; font-size: var(--heading-section); }
+.feedback-repository p { margin-bottom: 4px; }
+.feedback-links { display: flex; flex-wrap: wrap; gap: 6px 20px; }
+.feedback-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  color: var(--green);
+  text-underline-offset: 3px;
+}
 .section-title h2{font-size:var(--heading-section)}
 .section-title .muted{font-size:12px;text-align:right}
 .status-heading{min-height:26px}

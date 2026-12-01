@@ -109,6 +109,8 @@
 <button class="action policy-action" type="button" data-action="disable_policy" disabled><svg aria-hidden="true" class="icon"><use href="#icon-stop"></use></svg><span>停止策略</span></button>
 </div>
 <div class="operator-view operator-extras" data-operator-panel="actions" data-operator-reveal="actions" hidden=""><div class="control-action-library" hidden>
+  <select class="action" id="control-model-select" aria-label="选择模型" disabled><option value="">选择模型</option></select>
+  <button class="action primary" id="control-model-run" type="button" aria-label="运行模型" disabled>运行</button>
   <div class="control-action-picker"><button class="action" id="control-action-select" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="control-action-options"><span id="control-action-name">选择动作</span><svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"></path></svg></button><div class="control-action-options" id="control-action-options" role="listbox" aria-label="可用动作" hidden></div></div>
   <button class="action primary" id="control-action-run" type="button" disabled>运行</button>
 </div><div class="accessory-controls"><label class="mouth-control" title="张嘴时叫一声，按住滑杆 1 秒后连续叫"><span>嘴部开合</span><input id="mouth-control" aria-label="嘴部开合" class="speed-range" min="0" max="1" step="0.01" type="range" value="0" disabled/></label>

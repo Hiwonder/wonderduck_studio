@@ -79,6 +79,9 @@ import { bindMotionInput } from './motion-input.js';
       };
       const actionButtons = [...document.querySelectorAll('[data-action]')];
       const skillButtons = [...document.querySelectorAll('.skill-actions [data-action]')];
+      const customModel = document.getElementById('control-model-select');
+      const customModelRun = document.getElementById('control-model-run');
+      let customModelRequest = null, customModelTimer = null;
       const skillActions = new Set(skillButtons.map(button => button.dataset.action));
       const pendingSkills = new Map();
       let activeSkill = null, skillStatusSequence = null, lastSkillTimeoutSequence = null;
@@ -629,7 +632,9 @@ import { bindMotionInput } from './motion-input.js';
       const renderArrivalSkills = () => {
         const label = name => Object.hasOwn(skillLabels, name) ? skillLabels[name] : name;
         const options = [new Option('无', '')];
-        for (const skill of availableSkills) options.push(new Option(label(skill), skill));
+        for (const skill of availableSkills) {
+          if (!skill.startsWith('custom_')) options.push(new Option(label(skill), skill));
+        }
         if (coordinatedArrivalSkill && !availableSkills.includes(coordinatedArrivalSkill)) {
           const unavailable = new Option(`${label(coordinatedArrivalSkill)}（不可用）`, coordinatedArrivalSkill);
           unavailable.disabled = true;
@@ -1990,14 +1995,38 @@ import { bindMotionInput } from './motion-input.js';
           button.setAttribute('aria-busy', String(activeSkill === skill || pendingSkills.has(skill)));
         });
         document.querySelector('[data-action="stop"]').disabled = !connected;
+        customModelRun.disabled = !connected || !studioActive || selectedPage !== pages.control ||
+          motionUnavailable() || customModel.disabled || !customModel.value || !!activeSkill || customModelRequest !== null;
       };
+      customModel.addEventListener('change', () => updateActionAvailability(controlLeaseReady));
+      customModelRun.addEventListener('click', () => {
+        if (customModelRun.disabled) return;
+        const requestId = ++nextActionRequestId;
+        if (session.send({ type: 'action', name: 'custom_model', model_id: customModel.value, request_id: requestId })) {
+          customModelRequest = requestId;
+          updateActionAvailability(controlLeaseReady);
+          customModelTimer = setTimeout(() => {
+            clearCustomModelRequest();
+            updateActionAvailability(controlLeaseReady);
+            setNotice('未收到模型运行确认', true);
+          }, 5000);
+        }
+      });
+      function clearCustomModelRequest() {
+        clearTimeout(customModelTimer);
+        customModelTimer = customModelRequest = null;
+      }
       function clearPendingSkill(skill) {
         clearTimeout(pendingSkills.get(skill)?.timer);
         pendingSkills.delete(skill);
       }
       function clearSkillSession() {
         for (const skill of pendingSkills.keys()) clearPendingSkill(skill);
+        clearCustomModelRequest();
         activeSkill = skillStatusSequence = lastSkillTimeoutSequence = null;
+      }
+      function skillLabel(id) {
+        return skillLabels[id] || [...customModel.options].find(option => option.value === id)?.text || id;
       }
       function updateSkillStatus(status) {
         const sequence = status.power_status_sequence;
@@ -2011,7 +2040,7 @@ import { bindMotionInput } from './motion-input.js';
         }
         if (skill !== activeSkill) {
           activeSkill = skill;
-          if (skill) setNotice(`正在执行动作：${skillLabels[skill] || skill}`);
+          if (skill) setNotice(`正在执行动作：${skillLabel(skill)}`);
         }
         for (const [name, pending] of pendingSkills) {
           if (pending.acknowledged) clearPendingSkill(name);
@@ -2021,7 +2050,7 @@ import { bindMotionInput } from './motion-input.js';
           if (previous !== null && event.sequence !== lastSkillTimeoutSequence) {
             clearPendingSkill(event.skill);
             if (pickMouthButton === event.skill) cancelPickMouth(true);
-            setNotice(`动作超时：${skillLabels[event.skill] || event.skill}`, true);
+            setNotice(`动作超时：${skillLabel(event.skill)}`, true);
           }
           lastSkillTimeoutSequence = event.sequence;
         }
@@ -2321,7 +2350,7 @@ import { bindMotionInput } from './motion-input.js';
         if (shutdownConfirm.returnValue === 'confirm') sendAction('shutdown');
       });
       const blockedMotionTarget = target => target instanceof Element && (
-        target.closest('.pad, .skill-actions [data-action], #pickup-sequence-start, #control-action-run, #head-position')
+        target.closest('.pad, .skill-actions [data-action], #pickup-sequence-start, #control-action-run, #control-model-run, #head-position')
         || (pickupPage() && target.closest('#tracking-start')));
       for (const type of ['pointerdown', 'click']) document.addEventListener(type, event => {
         if (!motionUnavailable() || !blockedMotionTarget(event.target)) return;
@@ -2701,6 +2730,13 @@ import { bindMotionInput } from './motion-input.js';
           obstacleEnabled.disabled = obstacleDistance.disabled = obstacleDelay.disabled = false;
           updateSettingsState();
         } else if (message.type === "action_result") {
+          if (message.name === 'custom_model') {
+            if (message.request_id !== customModelRequest) return;
+            clearCustomModelRequest();
+            updateActionAvailability(controlLeaseReady);
+            if (!message.accepted) setNotice(message.reason || '机器人拒绝请求', true);
+            return;
+          }
           const pendingSkill = pendingSkills.get(message.name);
           if (skillActions.has(message.name) && message.request_id !== undefined) {
             if (pendingSkill?.id !== message.request_id) return;
@@ -2753,6 +2789,7 @@ import { bindMotionInput } from './motion-input.js';
             return;
           }
           if (message.request_id !== undefined) {
+            if (message.request_id === customModelRequest) clearCustomModelRequest();
             for (const [name, pending] of pendingSkills) {
               if (pending.id === message.request_id) clearPendingSkill(name);
             }
