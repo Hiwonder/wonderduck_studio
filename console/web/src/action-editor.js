@@ -1,4 +1,5 @@
 import { actionPositionLimits } from './servo-panel.js';
+import { frameAtOriginalSpeed, frameAtSpeed } from './action-speed.js';
 
 const $ = id => document.getElementById(id);
 const csvPickerType = { description: 'CSV', accept: { 'text/csv': ['.csv'] } };
@@ -37,6 +38,12 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
   let playbackVisualControls = null, playbackVisualReleaseAt = null;
   let offsets = null, lastPlayback = '';
   const table = $('action-table'), head = table.querySelector('thead'), body = table.querySelector('tbody');
+  let editorRevision = 0;
+  function noteEdit() { editorRevision++; }
+  // A mirror reply can arrive while a number is still being typed, before change/blur.
+  body.addEventListener('input', noteEdit);
+  body.addEventListener('change', noteEdit);
+  $('frame-duration').addEventListener('input', noteEdit);
 
   function integerInput(id, min, max) {
     const input = $(id), value = Number(input.value);
@@ -117,6 +124,7 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
   }
 
   function render() {
+    noteEdit();
     const joints = context().info?.joints || [];
     const names = new Map(joints.map(joint => [joint.id, joint.label]));
     const ids = [...new Set([...joints.map(joint => joint.id), ...frames.flatMap(frame => Object.keys(frame.positions).map(Number))])].sort((a, b) => a - b);
@@ -289,8 +297,10 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
   }
 
   async function mirror(indices) {
+    const revision = editorRevision;
     const result = await request('action-document', { operation: 'mirror', document: makeDocument(), indices });
-    frames = result.document.frames;
+    if (editorRevision !== revision) throw new Error('镜像期间动作已编辑，请重新镜像');
+    for (const index of indices) frames[index].positions = result.document.frames[index].positions;
     render(); if (selected >= 0) select(selected);
   }
 
@@ -359,11 +369,8 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
 
   function openDocument(document, append = false) {
     if (append) {
-      const speed = $('use-speed').checked ? integerInput('action-speed', 1, 1000) : 100;
-      const additions = document.frames.map(frame => ({ ...frame, duration_ms: Math.round(frame.duration_ms * 100 / speed) }));
-      if (additions.some(frame => frame.duration_ms < 1 || frame.duration_ms > 30000)) {
-        throw new Error('串联动作应用速度后存在超出通用动作时长范围的帧');
-      }
+      const speed = $('use-speed').checked ? integerInput('action-speed', 1, 1000) : null;
+      const additions = speed === null ? document.frames : document.frames.map(frame => frameAtSpeed(frame, speed));
       frames.push(...additions);
       importedLayout.push(...document.layout.filter(entry => !importedLayout.some(existing => existing[0] === entry[0])));
       selected = frames.length - 1;
@@ -518,7 +525,7 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
   on('frame-add', () => insert(capture(), frames.length));
   on('frame-insert', () => insert(capture(), selected < 0 ? frames.length : selected + 1));
   on('frame-read', () => insert(capture(true), frames.length));
-  on('frame-update', () => { if (selected < 0) throw new Error('请选择动作帧'); frames[selected] = capture(); render(); });
+  on('frame-update', () => { if (selected < 0) throw new Error('请选择动作帧'); Object.assign(frames[selected], capture()); render(); });
   on('frame-delete', () => { if (selected < 0) return; frames.splice(selected, 1); selected = Math.min(selected, frames.length - 1); render(); if (selected >= 0) select(selected); });
   for (const [id, delta] of [['frame-up', -1], ['frame-down', 1]]) on(id, () => {
     const destination = selected + delta;
@@ -533,15 +540,18 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
   }));
   $('use-speed').addEventListener('change', () => perform(() => {
     const enabled = $('use-speed').checked;
-    let speed;
-    try { speed = integerInput('action-speed', 1, 1000); }
-    catch (error) { $('use-speed').checked = !enabled; throw error; }
-    const durations = frames.map(frame => Math.round(frame.duration_ms * (enabled ? 100 / speed : speed / 100)));
-    if (durations.some(duration => duration < 1 || duration > 30000)) {
+    try {
+      const speed = integerInput('action-speed', 1, 1000);
+      const convert = enabled ? frameAtSpeed : frameAtOriginalSpeed;
+      const converted = frames.map(frame => convert(frame, speed));
+      for (const [index, frame] of frames.entries()) {
+        frame.duration_ms = converted[index].duration_ms;
+        frame.originalDuration = converted[index].originalDuration;
+      }
+    } catch (error) {
       $('use-speed').checked = !enabled;
-      throw new Error('应用速度后存在超出通用动作时长范围的帧');
+      throw error;
     }
-    durations.forEach((duration, index) => { frames[index].duration_ms = duration; });
     $('action-speed').disabled = enabled;
     render(); if (selected >= 0 && !$('lock-duration').checked) $('frame-duration').value = frames[selected].duration_ms;
   }));

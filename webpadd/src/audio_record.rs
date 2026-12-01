@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{voice, AppState};
 
-const MAX_SECONDS: u64 = 120;
+use super::voice::MAX_RECORDING_SECONDS as MAX_SECONDS;
 static NEXT_PROBE: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn recording_directory() -> PathBuf {

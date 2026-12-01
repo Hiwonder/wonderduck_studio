@@ -680,7 +680,7 @@ fn router(state: AppState, media_port: u16) -> Router {
         .route("/audio-recording", get(audio_record::get).delete(audio_record::delete))
         .route("/audio-recording/start", axum::routing::post(audio_record::start))
         .route("/audio-recording/stop", axum::routing::post(audio_record::stop))
-        .route("/voice-message", axum::routing::post(voice::post_message).layer(axum::extract::DefaultBodyLimit::disable()))
+        .route("/voice-message", axum::routing::post(voice::post_message).with_state(Arc::clone(&state.voice)))
         .route("/mouth-audio", get(mouth_audio::get).put(mouth_audio::set))
         .route("/mouth-audio.js", get(|| async { ([(axum::http::header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../web/mouth-audio.js")) }))
         .route("/mouth-audio/import", axum::routing::post(mouth_audio::import)
