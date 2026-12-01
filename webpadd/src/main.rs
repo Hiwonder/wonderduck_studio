@@ -205,10 +205,6 @@ struct BrowserStatus {
     cpu_temp_c: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     robot_mode: Option<String>,
-    #[serde(skip)]
-    last_robot_mode: Option<String>,
-    #[serde(skip)]
-    mode_generation: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     policy: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
