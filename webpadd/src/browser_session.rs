@@ -539,6 +539,10 @@ async fn handle_command(
             let reply = dispatch_speed(session, linear_speed, turn_speed, &state).await;
             output.send(BrowserReply::new(reply)).await?;
         }
+        BrowserMessage::SetSpeedDebug { enabled } => {
+            let reply = dispatch_speed_debug(session, enabled, &state).await;
+            output.send(BrowserReply::new(reply)).await?;
+        }
         BrowserMessage::SaveSettings { .. }
         | BrowserMessage::SaveHeadSettings { .. }
         | BrowserMessage::SaveCoordinatedSettings { .. }

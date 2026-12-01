@@ -133,6 +133,7 @@ pub(super) enum BrowserMessage {
         linear_speed: f64,
         turn_speed: f64,
     },
+    SetSpeedDebug { enabled: bool },
     SaveSettings {
         request_id: u64,
         settings: settings::Settings,
@@ -421,6 +422,8 @@ pub(super) struct ControlsView {
     pub mode: MotionMode,
     pub linear_speed: f64,
     pub turn_speed: f64,
+    pub linear_speed_max: f64,
+    pub turn_speed_max: f64,
     pub armed: bool,
     pub start_seconds: f64,
     pub select_seconds: f64,
@@ -527,6 +530,9 @@ pub(super) struct ControlState {
     pub mode: MotionMode,
     pub linear_speed: f64,
     pub turn_speed: f64,
+    pub linear_speed_max: f64,
+    pub lateral_speed_max: f64,
+    pub turn_speed_max: f64,
     pub drive: PadDriveParams,
     pub up: bool,
     pub active: bool,
@@ -575,6 +581,9 @@ impl Default for ControlState {
             mode: MotionMode::Drive,
             linear_speed: MAX_LINEAR,
             turn_speed: MAX_ANGULAR,
+            linear_speed_max: MAX_LINEAR,
+            lateral_speed_max: MAX_LATERAL,
+            turn_speed_max: MAX_ANGULAR,
             drive: PadDriveParams::default(),
             up: false,
             active: true,
@@ -612,6 +621,14 @@ impl Default for ControlState {
     }
 }
 impl ControlState {
+    pub fn update_manual_speed(&mut self, status: proto::ManualSpeedResult) {
+        self.linear_speed_max = status.linear_max;
+        self.lateral_speed_max = status.lateral_max;
+        self.turn_speed_max = status.turn_max;
+        self.linear_speed = status.limits.map_or(self.linear_speed.min(status.linear_max), |limits| limits.linear);
+        self.turn_speed = status.limits.map_or(self.turn_speed.min(status.turn_max), |limits| limits.turn);
+    }
+
     pub fn set_mouth_sound(&mut self, sound: String) {
         self.mouth_sound = sound;
     }
@@ -663,6 +680,8 @@ impl ControlState {
             mode: session.and_then(|id| self.peers.get(&id)).map_or(self.mode, |peer| peer.mode),
             linear_speed: self.linear_speed,
             turn_speed: self.turn_speed,
+            linear_speed_max: self.linear_speed_max,
+            turn_speed_max: self.turn_speed_max,
             armed: if local_owner { self.armed } else { self.connected && ready },
             start_seconds: (self.start.seconds(now) * 10.0).floor() / 10.0,
             select_seconds: (self.select.seconds(now) * 10.0).floor() / 10.0,
@@ -1275,7 +1294,7 @@ pub(super) fn control_frame(control: &ControlState, now: Instant) -> Vec<proto::
                 vyaw: -yaw * 0.3,
             });
         }
-        let lateral_speed = control.linear_speed.min(MAX_LATERAL);
+        let lateral_speed = control.linear_speed.min(control.lateral_speed_max);
         proto::Call::RobotMove(proto::MoveParams {
             vx: PadDriveParams::scale(
                 forward,

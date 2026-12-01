@@ -97,6 +97,7 @@ export function createWorkspaceController({
     if (unconfirmed) {
       return { unconfirmed, warning: friendlyErrorMessage(result.warning || '卸力未确认') + ' 当前页面仅可查看。' };
     }
+    if (page === 'status' && result.warning) return { unconfirmed, warning: result.warning };
     const missing = result?.partial === true && page !== 'calibration' && Array.isArray(result.unavailable_ids);
     return { unconfirmed, warning: missing ? 'ID ' + result.unavailable_ids.join('、') + ' 未连接，其他舵机可正常操作。' : '' };
   }

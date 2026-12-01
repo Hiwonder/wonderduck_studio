@@ -118,6 +118,23 @@ class PendingModelTests(unittest.TestCase):
     def apply(self, expected):
         return self.post("apply-pending", {"pending": expected})
 
+    def test_builtin_model_can_be_staged_while_robotd_is_unavailable(self):
+        with patch.object(self.manager, "query", side_effect=OSError("robotd offline")):
+            result = self.stage("kick_right", b"new right kick")
+        self.assertEqual(result["status"], "staged")
+        self.assertEqual(self.manager.list_pending(), [result["model"]])
+        self.assertEqual(result["model"]["id"], "kick_right")
+        self.assertEqual(self.events, [])
+        self.assertTrue(self.motion_enabled)
+
+    def test_builtin_model_can_be_staged_before_robotd_loads_it(self):
+        self.models.clear()
+        result = self.stage("kick_right", b"new right kick")
+        self.assertEqual(result["status"], "staged")
+        self.assertEqual(self.manager.list_pending(), [result["model"]])
+        self.assertEqual(result["model"]["id"], "kick_right")
+        self.assertEqual(self.events, [])
+
     def test_web_upload_and_device_file_use_same_pending_list(self):
         upload = self.post("stage?slot=walk&name=local.onnx", b"local", "application/octet-stream")
         device = self.root / "device.onnx"

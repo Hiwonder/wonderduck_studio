@@ -2373,11 +2373,27 @@ import { bindMotionInput } from './motion-input.js';
         }
       };
       const applyTurn = (rawValue, send = true) => {
-        const value = Math.max(0, Math.min(1, Number(rawValue)));
+        const value = Math.max(0, Math.min(Number(turnInput.max), Number(rawValue)));
         if (!Number.isFinite(value)) return;
         turnSpeed = value; turnInput.value = value.toFixed(1); turnRange.value = value;
         if (send) applySpeed(linearSpeed);
       };
+      let debugSpeedRequested = false;
+      const syncDebugSpeed = () => {
+        if (!session.open) return;
+        const enabled = studioActive && !document.hidden && document.body.dataset.consolePage === 'control'
+          && document.documentElement.dataset.debugMode === 'on';
+        if (enabled || debugSpeedRequested) {
+          session.send({ type: 'set_speed_debug', enabled });
+        }
+        debugSpeedRequested = enabled;
+      };
+      new MutationObserver(syncDebugSpeed).observe(document.documentElement, {
+        attributes: true, attributeFilter: ['data-debug-mode'],
+      });
+      document.addEventListener('visibilitychange', syncDebugSpeed);
+      window.addEventListener('console-page-changed', syncDebugSpeed);
+      setInterval(syncDebugSpeed, 1000);
       const applyObstacle = (settings) => {
         if (!settings) return;
         if (tofEnabled) confirmedObstacle = settings;
@@ -2443,6 +2459,12 @@ import { bindMotionInput } from './motion-input.js';
         setText(controlBusy, otherController ? controller || '其他设备正在控制' : '');
         controlBusy.hidden = !otherController;
         const previousLinearSpeed = linearSpeed, previousTurnSpeed = turnSpeed;
+        if (Number.isFinite(controls.linear_speed_max)) {
+          speedRange.max = speedInput.max = String(controls.linear_speed_max);
+        }
+        if (Number.isFinite(controls.turn_speed_max)) {
+          turnRange.max = turnInput.max = String(controls.turn_speed_max);
+        }
         applySpeed(controls.linear_speed, false); applyTurn(controls.turn_speed, false);
         if (mazeRun.active && (linearSpeed !== previousLinearSpeed || turnSpeed !== previousTurnSpeed)) sendMaze('update');
         if (tofEnabled && !obstaclePending) {
@@ -2489,6 +2511,7 @@ import { bindMotionInput } from './motion-input.js';
           setText(controlBusy, '');
           zero();
           setConnected(true, "");
+          syncDebugSpeed();
           window.__visionControlToken = message.vision_token || null;
           window.dispatchEvent(new Event('vision-control-token'));
           targetHeadHome = headPitchInRange(message.head_home_pitch_raw) ? message.head_home_pitch_raw : null;

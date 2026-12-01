@@ -641,7 +641,7 @@ pub(super) async fn set_gamepad_idle(
 }
 
 /// Lock, write, sync and replace each independent settings file.
-fn write_json(path: &Path, value: &impl Serialize) -> std::io::Result<()> {
+pub(super) fn write_json(path: &Path, value: &impl Serialize) -> std::io::Result<()> {
     let dir = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
     fs::create_dir_all(dir)?;
     let lock = fs::OpenOptions::new().create(true).write(true).truncate(false)

@@ -1599,7 +1599,6 @@ html[data-theme="light"] .battery-indicator.low-voltage { --battery-warning: #a1
 
 /* Use the same stick controls and keyboard labels on the motion and vision pages. */
 .stick-panel .stick .stick-speed { display: contents; }
-.stick-panel .stick-speed > :not(.stick-lock) { display: none; }
 .stick-panel .stick, .camera-column > .stick-panel :is(.stick, .stick.stick-right) {
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
@@ -1608,6 +1607,38 @@ html[data-theme="light"] .battery-indicator.low-voltage { --battery-warning: #a1
   grid-column: 1;
   grid-row: 1;
 }
+.debug-stick-speed { display: none; }
+html[data-debug-mode="on"] body[data-console-page="control"] .stick-panel .stick:has(> .debug-stick-speed) {
+  --speed-gutter: clamp(30px, 5vw, 58px);
+  grid-template-columns: var(--speed-gutter) minmax(0, 1fr);
+}
+html[data-debug-mode="on"] body[data-console-page="control"] .stick-panel .stick-right:has(> .debug-stick-speed) {
+  grid-template-columns: minmax(0, 1fr) var(--speed-gutter);
+}
+html[data-debug-mode="on"] body[data-console-page="control"] .stick-panel .stick:not(.stick-right):has(> .debug-stick-speed) .pad-slot {
+  grid-column: 2;
+}
+html[data-debug-mode="on"] body[data-console-page="control"] .stick-panel .debug-stick-speed {
+  display: grid;
+  grid-column: 1;
+  grid-row: 1;
+  grid-template-rows: minmax(0, 1fr) auto auto;
+  align-self: center;
+  justify-items: center;
+  gap: 3px;
+  height: min(100%, 144px);
+  color: var(--muted);
+}
+html[data-debug-mode="on"] body[data-console-page="control"] .stick-panel .stick-right .debug-stick-speed { grid-column: 2; }
+.debug-stick-speed .speed-range {
+  width: 100%;
+  height: 100%;
+  min-height: 44px;
+  margin: 0;
+  writing-mode: vertical-lr;
+  direction: rtl;
+}
+.debug-stick-speed .speed-input { width: 100%; padding-inline: 2px; text-align: center; }
 .stick-panel .axis:not(.unused) {
   display: inline-flex; align-items: center; gap: 3px; max-width: none; white-space: nowrap;
 }
@@ -1630,6 +1661,24 @@ html[data-theme="light"] .battery-indicator.low-voltage { --battery-warning: #a1
 .stick-panel .pad[data-stick="right"] .axis.right::before { content: "→"; }
 
 .control-panel .accessory-controls { grid-template-columns: minmax(0, 1fr); }
+.mouth-audio-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 6px;
+}
+.mouth-audio-picker[data-open-up] .control-action-options { top: auto; bottom: calc(100% + 4px); }
+.mouth-audio-picker .control-action-options [aria-selected="true"] { color: var(--accent); }
+.mouth-audio-controls .mouth-audio-random {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: var(--font-note);
+  white-space: nowrap;
+}
+#mouth-audio-custom { min-height: 38px; padding-inline: 7px; }
+#mouth-audio-status { grid-column: 1 / -1; color: var(--muted); overflow-wrap: anywhere; }
 #wing-flap-controls .action { min-width: 0; }
 html:not([data-debug-mode="on"]) .wing-flap-timing { display: none; }
 .wing-flap-timing:not([hidden]) { display: grid; gap: 8px; }

@@ -35,6 +35,7 @@ mod ipc;
 mod audio;
 mod audio_record;
 mod voice;
+mod mouth_audio;
 mod frame_prefetch;
 mod color_detection;
 mod object_detection;
@@ -120,6 +121,7 @@ struct AppState {
     commands: mpsc::Sender<RobotCommand>,
     status: watch::Receiver<BrowserStatus>,
     obstacle_lock: Arc<Mutex<()>>,
+    manual_speed_lock: Arc<Mutex<()>>,
     low_voltage_lock: Arc<Mutex<()>>,
     audio: Arc<Mutex<audio::AudioVolume>>,
     voice: Arc<voice::VoicePlayer>,
@@ -140,6 +142,7 @@ struct AppState {
     pickup_after_phases: Arc<Mutex<settings::TrackingPhaseStore>>,
     mouth_settings: Arc<Mutex<settings::MouthStore>>,
     mouth_sound_directory: PathBuf,
+    mouth_playlist_lock: Arc<Mutex<()>>,
     gamepad_idle_path: PathBuf,
 }
 
@@ -505,6 +508,9 @@ async fn main() -> ExitCode {
         control.linear_speed = saved.linear_speed;
         control.turn_speed = saved.turn_speed;
     }
+    if let Ok(status) = robot_manual_speed(&args.socket, proto::ManualSpeedParams::default()).await {
+        control.update_manual_speed(status);
+    }
     control.drive = params.pad_drive;
     let (view_tx, views) = watch::channel(control.view_for(None, Instant::now()));
     let (feedback, _) = broadcast::channel(32);
@@ -525,6 +531,7 @@ async fn main() -> ExitCode {
         commands: commands.clone(),
         status: status_rx,
         obstacle_lock: Arc::new(Mutex::new(())),
+        manual_speed_lock: Arc::new(Mutex::new(())),
         low_voltage_lock: Arc::new(Mutex::new(())),
         audio: Arc::new(Mutex::new(audio)),
         voice,
@@ -545,6 +552,7 @@ async fn main() -> ExitCode {
         pickup_after_phases: Arc::new(Mutex::new(pickup_after_phases)),
         mouth_settings: Arc::new(Mutex::new(mouth_settings)),
         mouth_sound_directory: PathBuf::from(proto::SOUND_CLIPS_DIR),
+        mouth_playlist_lock: Arc::new(Mutex::new(())),
         gamepad_idle_path: robotd_params::gamepad_idle::Settings::path(&args.config),
     };
 
@@ -673,6 +681,10 @@ fn router(state: AppState, media_port: u16) -> Router {
         .route("/audio-recording/start", axum::routing::post(audio_record::start))
         .route("/audio-recording/stop", axum::routing::post(audio_record::stop))
         .route("/voice-message", axum::routing::post(voice::post_message).layer(axum::extract::DefaultBodyLimit::disable()))
+        .route("/mouth-audio", get(mouth_audio::get).put(mouth_audio::set))
+        .route("/mouth-audio.js", get(|| async { ([(axum::http::header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../web/mouth-audio.js")) }))
+        .route("/mouth-audio/import", axum::routing::post(mouth_audio::import)
+            .layer(axum::extract::DefaultBodyLimit::max(mouth_audio::MAX_UPLOAD)))
         .route("/voice.js", get(|| async { ([(axum::http::header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../web/voice.js")) }))
         .route(
             "/controls.js",

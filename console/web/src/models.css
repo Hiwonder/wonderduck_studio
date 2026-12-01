@@ -23,19 +23,28 @@
 #models-pending{margin-top:8px;padding-top:8px;border-top:1px solid var(--line);overflow-wrap:anywhere}
 #models-pending-items{margin:4px 0;padding-inline-start:20px;list-style:disc;color:var(--muted)}
 #models-pending-items li+li{margin-top:8px}
-.models-actions{
-  display:grid;
-  grid-template-columns:repeat(4,minmax(0,1fr));
-  gap:10px;
-  max-width:510px;
-  margin-top:14px;
+.models-update-section { container-type: inline-size; }
+.models-actions {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(max-content, 1fr));
+  gap: 10px;
+  max-width: 560px;
+  margin-top: 14px;
 }
-.models-actions button{min-width:0;min-height:38px;padding-inline:4px;white-space:normal}
-.models-actions button:lang(en) > span{
-  inline-size:min-content;
-  min-inline-size:0;
-  line-height:1.2;
-  text-align:center;
+.models-actions button {
+  min-height: 38px;
+  padding-inline: 4px;
+  white-space: nowrap;
+}
+@container (width < 540px) {
+  .models-actions { grid-template-columns: repeat(2, minmax(max-content, 1fr)); }
+}
+@container (width < 270px) {
+  .models-actions { gap: 6px; }
+  .models-actions :is(svg, i) { display: none; }
+}
+@container (width < 210px) {
+  .models-actions { grid-template-columns: minmax(max-content, 1fr); }
 }
 .models-primary{background:#ef8525;border-color:#ef8525;color:#24180d}.models-primary:hover{background:#fa9d48;border-color:#fa9d48}
 .models-online-hint{margin:10px 0 0;color:var(--muted)}.models-online-hint:empty{display:none}
@@ -57,4 +66,3 @@ html[data-theme=dark] .models-primary:hover{background:#ffb966;border-color:#ffb
 @media(max-height:800px) and (min-width:761px){.models-workspace{padding:8px 20px}.models-heading{padding-bottom:6px}.models-section{padding:8px 0}.models-details-heading{margin-top:8px}.models-details{gap:4px 16px;margin-top:8px}.models-actions{margin-top:8px}}
 @media(max-width:600px){.models-picker{gap:8px}.models-select{flex:1 1 100%;grid-template-columns:70px minmax(0,1fr);gap:8px}.models-picker-actions{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));width:100%;gap:6px}.models-picker-actions button{min-width:0;padding-inline:4px;white-space:normal}}
 @media(max-width:420px){.models-picker-actions svg,.models-picker-actions i{display:none}}
-@media(max-width:420px){.models-actions{gap:6px}.models-actions button{padding-inline:4px}.models-actions svg,.models-actions i{display:none}}
