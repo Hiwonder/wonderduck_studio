@@ -63,6 +63,7 @@ export default defineConfig({
       input: {
         index: fileURLToPath(new URL('./index.html', import.meta.url)),
         debug: fileURLToPath(new URL('./debug.html', import.meta.url)),
+        save: fileURLToPath(new URL('./save.html', import.meta.url)),
       },
     },
   },

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WonderDuck Studio</title>
+  <link rel="stylesheet" href="./src/style.css">
+  <style>
+    body { padding: 24px; }
+    h1 { margin: 0 0 12px; font-size: 18px; }
+    #filename { overflow-wrap: anywhere; margin: 0 0 20px; }
+  </style>
+</head>
+<body>
+  <h1>保存到本机</h1>
+  <p><code id="filename"></code></p>
+  <div class="dialog-actions">
+    <button id="cancel" type="button">取消</button>
+    <button id="choose" type="button" class="primary" disabled>选择保存位置</button>
+  </div>
+  <script type="module" src="./src/save-window.js"></script>
+</body>
+</html>
