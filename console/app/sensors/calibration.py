@@ -137,6 +137,7 @@ class Calibration:
                     raise ValueError("当前无需继续，请等待采集结束")
                 os.write(self.master, b"\n")
                 self.state.update(waiting=False, message="处理中")
+                self.state.pop("error", None)
             else:
                 self.process.send_signal(signal.SIGINT)
                 self.state.update(waiting=False, message="取消中", cancel_requested=True)
@@ -215,7 +216,7 @@ class Calibration:
                            "passed": "已恢复默认并生效" if restoring else "标定完成并保存"}[result]
                 self.state.update(details, active=False, waiting=False, result=result, message=message,
                                   current_face=None, report_exists=output.exists())
-                if result == "passed":
+                if result != "failed":
                     self.state.pop("error", None)
         except Exception as error:
             if self.process.poll() is None:

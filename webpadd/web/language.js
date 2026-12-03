@@ -520,6 +520,8 @@ const ENGLISH = new Map(Object.entries({
   // Calibration instructions and results from both IMUs.
   '预热中': 'Warming up', '独立验证中': 'Verifying', '等待校准参数生效': 'Waiting for calibration to take effect',
   '处理中': 'Processing', '取消中': 'Cancelling', '已取消': 'Cancelled', '写入 MCU 中': 'Writing to MCU',
+  '本面未通过，请重新放稳后点击继续': 'This face failed. Reposition it securely, then select Continue.',
+  '六面整体验证中': 'Verifying all six faces',
   '放稳并松手，点击继续': 'Place the robot securely, let go, and select Continue',
   '支撑卸力并固定，点击继续': 'Support and secure the robot, release its joints, and select Continue',
   '摆放并固定后点击继续': 'Place and secure the sensor, then select Continue',
@@ -1219,6 +1221,10 @@ const DYNAMIC = [
   [/^ID200 响应长度错误：(\d+)，预期 (\d+)。$/, (_, actual, expected) => `ID200 response length is ${actual}; expected ${expected}.`],
   [/^采样率不足：([\d.]+) Hz，目标 ([\d.]+) Hz。$/, (_, actual, target) => `Sampling rate is too low: ${actual} Hz, target ${target} Hz.`],
   [/^识别到 ([+-][XYZ])；请摆放本次待采集的面。$/, (_, face) => `Detected ${face}; place a face that still needs sampling.`],
+  [/^静止检查失败：([a-z_]+=\[[^\]]+\]) (g|rad_s)，限值=([\d.]+) \2。$/, (_, measured, unit, limit) => {
+    const displayUnit = unit === 'rad_s' ? 'rad/s' : unit;
+    return `Stillness check failed: ${measured} ${displayUnit} (limit ${limit} ${displayUnit}).`;
+  }],
   [/^静止检查失败：([\s\S]+)$/, (_, detail) => `Stillness check failed: ${translate(detail)}`],
   [/^动作包含当前机器人没有的舵机 ID：([\s\S]+)$/, (_, ids) => `The action contains servo IDs not present on this robot: ${ids}`],
   [/^IMU (\w+) 必须包含 (\d+) 个数值$/, (_, name, count) => `IMU ${name} must contain ${count} values`],

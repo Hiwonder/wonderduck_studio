@@ -11,7 +11,6 @@ export function createCalibrationControls({ request, confirmAction, toast }) {
   let demoMode = false;
   let imuSource = 'id200';
   let headAvailable = true;
-  const announcedResults = new Map();
 
   async function command(body) {
     pending = true;
@@ -88,15 +87,6 @@ export function createCalibrationControls({ request, confirmAction, toast }) {
     const isHead = selectedSource === 'head';
     const current = isHead ? headState : bodyState;
     const active = !!current.active;
-    if (active) announcedResults.delete(selectedSource);
-    else if (['passed', 'failed', 'incomplete', 'cancelled'].includes(current.result)) {
-      const key = JSON.stringify([current.session_id, current.report, current.result, current.message, current.error]);
-      if (announcedResults.get(selectedSource) !== key) {
-        announcedResults.set(selectedSource, key);
-        const detail = current.error && current.error !== current.message ? `：${current.error}` : '';
-        toast(`${isHead ? '头部' : '躯体'} IMU：${current.message || '校准结束'}${detail}`, current.result === 'failed');
-      }
-    }
     const calibrating = !!bodyState.active || !!headState.active;
     const readonly = imuSource === 'robotd';
     const unavailable = demo || readonly || (!isHead && imuSource === 'i2c');
@@ -129,19 +119,20 @@ export function createCalibrationControls({ request, confirmAction, toast }) {
     get('calibration-next').disabled = pending || !current.waiting;
     get('calibration-cancel').disabled = pending || !active || current.operation === 'restore';
     const status = get('calibration-status');
-    const terminal = !active && ['passed', 'failed', 'incomplete', 'cancelled'].includes(current.result);
-    status.hidden = terminal;
-    setText(status, terminal ? '' : current.message || '未开始');
-    status.title = terminal ? '' : current.error || '';
+    setText(status, current.message || '未开始');
     const faces = isHead ? current.pending_faces?.join(' ') : current.faces;
     setText(get('calibration-faces'), current.failed_faces?.length
       ? `未通过：${current.failed_faces.join(' ')}`
       : active && faces ? `待采：${faces}` : '');
     const check = typeof current.face_check === 'string' ? current.face_check : '';
-    setText(get('calibration-check'), current.face_check_status === 'partial_pass'
+    const error = current.error && current.error !== current.message ? current.error : '';
+    const checkStatus = get('calibration-check');
+    setText(checkStatus, error || (current.error ? '' : current.face_check_status === 'partial_pass'
       ? '本面静止检查通过，残差待六面齐全'
-      : check.split('；')[0]);
-    get('calibration-check').title = check;
+      : check.split('；')[0]));
+    checkStatus.classList.toggle('error', Boolean(error));
+    status.classList.toggle('error', Boolean(current.error) || current.result === 'failed');
+    checkStatus.title = error || check;
     get('calibration-download').hidden = isHead || !current.report_exists || active;
     if (!isHead && current.sensor === 'accel' && current.report && current.report !== lastReport) {
       get('calibration-record').value = current.report;

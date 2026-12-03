@@ -170,6 +170,7 @@ main{grid-column:2;max-width:none;margin:0;width:100%;padding:12px;min-width:0}
 .calibration-buttons button{flex:1;padding:6px 4px;font-size:12px}
 .calibration-panel p{margin:6px 0;line-height:1.5;overflow-wrap:anywhere}
 .calibration-panel p:empty{display:none}
+.calibration-panel :is(#calibration-status,#calibration-check).error{color:var(--red)}
 .calibration-panel details{margin-top:10px}
 .calibration-panel summary{cursor:pointer;color:var(--muted)}
 .calibration-panel input{width:100%;margin:8px 0;font-size:12px}
