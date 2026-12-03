@@ -318,7 +318,7 @@ dependencies = [
 
 [[package]]
 name = "duck-control"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "duck-ipc-proto",
  "i2cdev",
@@ -335,7 +335,7 @@ dependencies = [
 
 [[package]]
 name = "duck-detect"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "libloading 0.9.0",
@@ -346,7 +346,7 @@ dependencies = [
 
 [[package]]
 name = "duck-ipc-proto"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "libc",
  "semver",
@@ -879,7 +879,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "robotd-params"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "duck-ipc-proto",
  "serde",
@@ -1337,7 +1337,7 @@ checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
 
 [[package]]
 name = "uyvy"
-version = "0.1.5"
+version = "0.1.6"
 
 [[package]]
 name = "valuable"
