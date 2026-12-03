@@ -9,6 +9,7 @@ import threading
 from types import SimpleNamespace
 import unittest
 from urllib.error import HTTPError
+from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 from unittest.mock import patch
 
@@ -117,6 +118,37 @@ class PendingModelTests(unittest.TestCase):
 
     def apply(self, expected):
         return self.post("apply-pending", {"pending": expected})
+
+    def test_export_streams_the_loaded_model_and_keeps_its_original_name(self):
+        self.post("stage?slot=walk&name=next.onnx", b"next", "application/octet-stream")
+        path = self.root / "行走 策略.onnx"
+        path.write_bytes(b"walk")
+        self.models["walk"]["path"] = str(path)
+        query = urlencode({"slot": "walk", "sha256": self.models["walk"]["sha256"]})
+        headers = {"X-Console-Token": "test", "X-Console-Client": "test", "X-Studio-Workspace": "models"}
+        request = Request(f"{self.base}/api/models/export?{query}", headers=headers)
+        with urlopen(request, timeout=5) as response:
+            self.assertEqual(response.read(), b"walk")
+            self.assertEqual(response.headers["Content-Type"], "application/octet-stream")
+            self.assertEqual(response.headers["Content-Disposition"],
+                             "attachment; filename*=UTF-8''" + quote(path.name))
+        self.assertEqual(self.events, [])
+        self.assertTrue(self.motion_enabled)
+        self.assertEqual(self.manager.list_pending()[0]["name"], "next.onnx")
+
+    def test_export_rejects_missing_session_and_changed_model(self):
+        headers = {"X-Console-Token": "test", "X-Console-Client": "test", "X-Studio-Workspace": "models"}
+        query = urlencode({"slot": "walk", "sha256": self.models["walk"]["sha256"]})
+        url = f"{self.base}/api/models/export?{query}"
+        with self.assertRaises(HTTPError) as unauthorized:
+            urlopen(url, timeout=5)
+        self.assertEqual(unauthorized.exception.code, 403)
+        Path(self.models["walk"]["path"]).write_bytes(b"changed")
+        with self.assertRaises(HTTPError) as changed:
+            urlopen(Request(url, headers=headers), timeout=5)
+        with changed.exception as response:
+            self.assertEqual(response.headers.get_content_type(), "application/json")
+            self.assertEqual(json.load(response)["error"], "模型文件与已加载内容不一致")
 
     def test_builtin_model_can_be_staged_while_robotd_is_unavailable(self):
         with patch.object(self.manager, "query", side_effect=OSError("robotd offline")):

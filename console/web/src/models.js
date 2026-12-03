@@ -1,4 +1,5 @@
 import { getLanguage, onLanguageChange } from '../../../webpadd/web/language.js';
+import { saveLocalFile } from './local-save.js';
 
 const modelLabels = {
   walk: '行走（velocity）', velstand: '行走与站立（velstand）', stand: '站立（stand）', sitstand: '坐立（sitstand）',
@@ -51,6 +52,8 @@ export function createModelControls({ request, requestHeaders, refreshSession, c
     const model = selected(), busy = loading || !!operation || onlineStarting || onlineJob?.state === 'running';
     element('refresh').disabled = busy;
     element('refresh').querySelector('span').textContent = loading ? '刷新中' : '刷新';
+    element('export').disabled = busy || !model?.loaded || !model.sha256 || !!model.error;
+    element('export').querySelector('span').textContent = operation === 'export' ? '导出中' : '导出';
     element('delete').disabled = busy || !supportsUpdates() || model?.deletable !== true;
     element('delete').querySelector('span').textContent = operation === 'delete' ? '删除中' : '删除';
     element('select').disabled = busy || !models.length;
@@ -406,6 +409,42 @@ export function createModelControls({ request, requestHeaders, refreshSession, c
     }
   }
 
+  async function exportModel() {
+    if (!active || element('export').disabled) return;
+    const model = selected(), requestGeneration = generation;
+    operation = 'export';
+    updateControls();
+    try {
+      const outcome = await saveLocalFile({
+        name: model.original_name || model.id + '.onnx',
+        type: { description: 'ONNX', accept: { 'application/octet-stream': ['.onnx'] } },
+        isCurrent: () => current(requestGeneration),
+        async load() {
+          const query = new URLSearchParams({ slot: model.id, sha256: model.sha256 });
+          const response = await fetch('/api/models/export?' + query, { headers: requestHeaders(), cache: 'no-store' });
+          if (!response.ok) {
+            const data = await response.json();
+            if (response.status === 403 && data?.code === 'invalid_session') {
+              await refreshSession();
+              throw new Error('服务已重启，控制会话正在恢复');
+            }
+            throw new Error(data?.error || `HTTP ${response.status}`);
+          }
+          if (response.headers.get('Content-Type') !== 'application/octet-stream' || !response.body) {
+            throw new Error('服务未返回模型文件');
+          }
+          return response.body;
+        },
+      });
+      if (outcome === 'saved' && current(requestGeneration)) toast('模型已保存到本机');
+    } catch (error) {
+      if (current(requestGeneration)) toast(`模型导出失败：${error.message}`, true);
+    } finally {
+      operation = '';
+      updateControls();
+    }
+  }
+
   async function deleteModel() {
     const model = selected(), button = element('delete'), requestGeneration = generation;
     if (!active || button.disabled || model?.deletable !== true) return;
@@ -538,6 +577,7 @@ export function createModelControls({ request, requestHeaders, refreshSession, c
     if (file) stageFile(file);
   });
   element('refresh').addEventListener('click', refresh);
+  element('export').addEventListener('click', exportModel);
   element('delete').addEventListener('click', deleteModel);
   element('apply').addEventListener('click', applyPending);
   element('restore').addEventListener('click', restoreModel);

@@ -72,6 +72,7 @@
             <label class="models-select" for="models-select"><span>当前模型</span><select id="models-select" disabled><option>等待加载</option></select></label>
             <div class="models-picker-actions">
               <button id="models-refresh" type="button"><i data-lucide="refresh-cw"></i><span>刷新</span></button>
+              <button id="models-export" type="button" disabled><i data-lucide="download"></i><span>导出</span></button>
               <button id="models-delete" type="button" disabled><i data-lucide="trash-2"></i><span>删除</span></button>
               <button id="models-restore" type="button" title="恢复所选模型的默认版本" disabled><i data-lucide="rotate-ccw"></i><span>恢复默认</span></button>
               <button id="models-restore-all" type="button" disabled><i data-lucide="rotate-ccw"></i><span>全部恢复默认</span></button>
@@ -339,10 +340,10 @@
         </div>
       </form>
     </dialog>
-    <dialog id="action-local-save" aria-labelledby="action-local-save-title" aria-describedby="action-local-save-help">
+    <dialog id="local-save" aria-labelledby="local-save-title" aria-describedby="local-save-help">
       <form method="dialog">
-        <h2 id="action-local-save-title">保存到本机</h2>
-        <p id="action-local-save-help">当前页面由浏览器下载文件。要选择文件夹，请在浏览器的下载设置中开启「下载前询问每个文件的保存位置」，再点「通过浏览器保存」。</p>
+        <h2 id="local-save-title">保存到本机</h2>
+        <p id="local-save-help">当前页面由浏览器下载文件。要选择文件夹，请在浏览器的下载设置中开启「下载前询问每个文件的保存位置」，再点「通过浏览器保存」。</p>
         <div class="dialog-actions">
           <button value="cancel">取消</button>
           <button value="download" class="primary">通过浏览器保存</button>

@@ -1,10 +1,19 @@
 import { actionPositionLimits } from './servo-panel.js';
+import { saveLocalFile } from './local-save.js';
 
 const $ = id => document.getElementById(id);
 const csvPickerType = { description: 'CSV', accept: { 'text/csv': ['.csv'] } };
 
 function csvFilename(name) {
   return /\.csv$/i.test(name) ? name : `${name}.csv`;
+}
+
+function saveLocalCsv(name, serialize) {
+  return saveLocalFile({
+    name: csvFilename(name),
+    type: csvPickerType,
+    load: async () => new Blob([(await serialize()).content], { type: 'text/csv;charset=utf-8' }).stream(),
+  });
 }
 
 function chooseDialog(dialog) {
@@ -461,40 +470,6 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
     });
   }
 
-  function download(content, name) {
-    const url = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8' }));
-    const link = document.createElement('a'); link.href = url; link.download = name; link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
-
-  async function saveLocalFile(name, serialize) {
-    let handle;
-    if (typeof window.showSaveFilePicker === 'function') {
-      try {
-        handle = await window.showSaveFilePicker({ suggestedName: csvFilename(name), types: [csvPickerType] });
-      } catch (error) {
-        if (error.name === 'AbortError') return;
-        if (error.name !== 'SecurityError') throw error;
-      }
-    }
-    if (!handle) {
-      const choice = await chooseDialog($('action-local-save'));
-      if (choice !== 'download') return;
-      const { content } = await serialize();
-      download(content, csvFilename(name));
-      return;
-    }
-    const { content } = await serialize();
-    const writable = await handle.createWritable();
-    try {
-      await writable.write(content);
-      await writable.close();
-    } catch (error) {
-      await writable.abort().catch(() => {});
-      throw error;
-    }
-  }
-
   async function saveRobotFile(command) {
     try {
       return await request('action-document', command);
@@ -551,7 +526,7 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
   on('action-save', () => {
     const document = makeDocument(), title = '保存动作';
     const proposed = $('action-name').value.trim() || '动作1';
-    return chooseLocation(title, () => saveLocalFile(proposed, () =>
+    return chooseLocation(title, () => saveLocalCsv(proposed, () =>
       request('action-document', { operation: 'serialize', document })), async () => {
       const name = await chooseRobotFile(title, false, proposed);
       if (!name) return;
@@ -577,7 +552,7 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
   on('offset-save', () => {
     if (!offsets) throw new Error('请先读取偏差');
     const title = '保存偏差', proposed = 'servo.offsets.csv', values = servoPanel.offsetValues();
-    return chooseLocation(title, () => saveLocalFile(proposed, () =>
+    return chooseLocation(title, () => saveLocalCsv(proposed, () =>
       request('action-document', { operation: 'serialize_offsets', offsets: values })), async () => {
       const name = await chooseRobotFile(title, true, proposed);
       if (!name) return;

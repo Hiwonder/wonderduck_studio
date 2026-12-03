@@ -46,16 +46,22 @@ def _sync_directory(path):
         os.close(descriptor)
 
 
-def _file_details(path):
+def _stream_details(source):
     digest = hashlib.sha256()
-    with path.open("rb") as source:
-        before = os.fstat(source.fileno())
-        while chunk := source.read(CHUNK_SIZE):
-            digest.update(chunk)
-        after = os.fstat(source.fileno())
+    before = os.fstat(source.fileno())
+    if not stat.S_ISREG(before.st_mode):
+        raise OSError("模型路径不是普通文件")
+    while chunk := source.read(CHUNK_SIZE):
+        digest.update(chunk)
+    after = os.fstat(source.fileno())
     if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
         raise OSError("模型文件读取期间发生变化")
     return digest.hexdigest(), after.st_size
+
+
+def _file_details(path):
+    with path.open("rb") as source:
+        return _stream_details(source)
 
 
 def _component(slot):
@@ -180,6 +186,23 @@ class ModelManager:
         enabled, models = self._loaded(result)
         return dict(enabled=enabled, models=[self._describe(model) for model in models],
                     pending=self.list_pending(), supports_custom_models=result.get("supports_custom_models") is True)
+
+    @contextmanager
+    def open_loaded_model(self, slot, expected_sha256):
+        _, models = self._loaded()
+        model = self._lookup(slot, models)
+        if not model["path"]:
+            raise ValueError("该模型当前未加载")
+        if model["sha256"] != expected_sha256:
+            raise ValueError("模型已变化，请刷新后重试")
+        path = Path(model["path"])
+        name = self._known_name(model) or f"{_component(slot)}.onnx"
+        with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as source:
+            digest, size = _stream_details(source)
+            if digest != expected_sha256 or size <= 0:
+                raise ValueError("模型文件与已加载内容不一致")
+            source.seek(0)
+            yield source, name, size
 
     def custom_models(self):
         _, models = self._loaded()

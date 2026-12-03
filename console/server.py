@@ -17,7 +17,7 @@ import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 from app.actions.action_documents import ActionDocuments
 from app.actions.target_export import list_targets, load_targets, save_targets
@@ -120,7 +120,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ConnectionError, TimeoutError):
             self.close_connection = True
 
-    def send_headers(self, length, content_type, status=200, cache="no-cache", encoding=None):
+    def send_headers(self, length, content_type, status=200, cache="no-cache", encoding=None, *, disposition=None):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(length))
@@ -128,6 +128,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Vary", "Accept-Encoding")
         if encoding:
             self.send_header("Content-Encoding", encoding)
+        if disposition:
+            self.send_header("Content-Disposition", disposition)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "SAMEORIGIN")
         if self.close_connection:
@@ -347,9 +349,19 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(network.status())
             except (RuntimeError, OSError, ValueError) as error:
                 self.send_json(dict(error=str(error)), 503)
-        elif path in ("/api/models", "/api/models/pending"):
+        elif path in ("/api/models", "/api/models/pending", "/api/models/export"):
             try:
                 manager = self.model_manager()
+                if path == "/api/models/export":
+                    params = parse_qs(urlsplit(self.path).query)
+                    with manager.open_loaded_model(params.get("slot", [""])[0], params.get("sha256", [""])[0]) as (source, name, size):
+                        disposition = "attachment; filename*=UTF-8''" + quote(name, safe="")
+                        self.send_headers(size, "application/octet-stream", cache="no-store", disposition=disposition)
+                        try:
+                            shutil.copyfileobj(source, self.wfile, length=64 * 1024)
+                        except OSError:
+                            self.close_connection = True
+                    return
                 result = manager.list_models() if path == "/api/models" else {"pending": manager.list_pending()}
                 self.send_json(result)
             except InvalidSession as error:
