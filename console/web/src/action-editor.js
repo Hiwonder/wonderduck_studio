@@ -400,33 +400,24 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
     return (await request('action-document', { operation: 'load', name })).document;
   }
 
-  async function withLocationDialog(title, select) {
+  async function chooseLocation(title, local, robot) {
     if (choosing) return;
     choosing = true;
     $('action-location-title').textContent = title;
     try {
-      await select(() => chooseDialog($('action-location')));
+      const option = await chooseDialog($('action-location'));
+      if (option === 'local') await local();
+      if (option === 'robot') await robot();
     } finally {
       choosing = false;
     }
   }
 
-  function chooseLocation(title, local, robot) {
-    return withLocationDialog(title, async choose => {
-      const option = await choose();
-      if (option === 'local') await local();
-      if (option === 'robot') await robot();
-    });
-  }
-
   function saveCsv(title, name, serialize, robot) {
-    return withLocationDialog(title, async choose => {
-      const outcome = await saveLocalFile({
-        name: csvFilename(name), type: csvPickerType,
-        load: async () => new Blob([(await serialize()).content], { type: 'text/csv;charset=utf-8' }).stream(),
-      }, { title, choose });
-      if (outcome === 'robot') await robot();
-    });
+    return chooseLocation(title, () => saveLocalFile({
+      name: csvFilename(name), type: csvPickerType,
+      load: async () => new Blob([(await serialize()).content], { type: 'text/csv;charset=utf-8' }).stream(),
+    }), robot);
   }
 
   async function chooseRobotFile(title, offsets = false, proposedName = null) {

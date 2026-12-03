@@ -13,6 +13,7 @@ import { createServoControls } from '../servo-controls.js';
 import { createReleaseConfirmation } from '../release-confirm.js';
 import { friendlyErrorMessage } from '../user-messages.js';
 import { createNotifications } from '../notifications.js';
+import { saveLocalFile } from '../local-save.js';
 import { setLanguage, setLocalizedAttribute, setLocalizedText } from '../../../../webpadd/web/language.js';
 
 const $ = (id) => document.getElementById(id);
@@ -727,12 +728,14 @@ const parameterSave = createParameterSave({ request: requestAfterParameterWrite,
     await readParameters();
   },
 });
-function download(name, blob) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a'); a.href = url; a.download = name; a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-handle('export-params', () => download(`servo-${parameterId}-${Date.now()}.json`, new Blob([JSON.stringify(parameters, null, 2)], { type: 'application/json' })));
+handle('export-params', () => {
+  const snapshot = parameters;
+  return saveLocalFile({
+    name: `servo-${parameterId}-${Date.now()}.json`,
+    type: { description: 'JSON', accept: { 'application/json': ['.json'] } },
+    load: () => new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' }).stream(),
+  });
+});
 
 function renderState() {
   if (state.joints.length !== info.joints.length || state.joints.some((joint, index) => joint.id !== info.joints[index].id)) {

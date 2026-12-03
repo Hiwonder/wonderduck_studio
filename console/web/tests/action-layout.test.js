@@ -3,17 +3,14 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
 
-test('the Save As window does not share the Studio workspace grid stylesheet', async () => {
+test('the bundled Studio workspace overrides the base layout at desktop widths', async () => {
   const root = fileURLToPath(new URL('../', import.meta.url));
   const { output } = await build({ root, logLevel: 'error', build: { write: false } });
   const files = new Map(output.map(asset => [asset.fileName, asset.source]));
-
-  function stylesFor(page) {
-    const links = files.get(page).matchAll(/href="\/([^"]+\.css)"/g);
-    return Array.from(links, ([, name]) => files.get(name)).join('\n');
-  }
-
-  assert.ok(stylesFor('index.html').includes('.telemetry-layout'));
-  assert.ok(!stylesFor('save.html').includes('.telemetry-layout'),
-    'sharing the base grid lets Vite emit it after the action editor overrides');
+  const links = files.get('index.html').matchAll(/href="\/([^"]+\.css)"/g);
+  const styles = Array.from(links, ([, name]) => files.get(name)).join('\n');
+  const baseGrid = styles.indexOf('.telemetry-layout{display:grid');
+  const actionGrid = styles.indexOf('.telemetry-layout{height:calc(100dvh - 24px)');
+  assert.ok(baseGrid >= 0 && actionGrid > baseGrid);
+  assert.ok(!files.has('save.html'));
 });

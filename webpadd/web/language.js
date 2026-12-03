@@ -101,8 +101,6 @@ const ENGLISH = new Map(Object.entries({
   '偏差文件已保存': 'Offset file saved',
   '导出': 'Export', '导出中': 'Exporting', '模型已保存到本机': 'Model saved to this computer',
   '服务未返回模型文件': 'The server did not return a model file',
-  '保存到本机': 'Save to this computer', '选择保存位置': 'Choose save location',
-  '右键点击文件名，选择「链接另存为」来指定保存位置。': 'Right-click the file name and choose “Save link as” to select a location.',
   '请选择动作': 'Select an action', '动作组': 'Action group', '动作组名称': 'Action group name',
   '选择动作组': 'Group…', '刷新动作组': 'Refresh', '运行动作组': 'Run group',
   '重新加载动作组列表': 'Refresh action groups', '运行所选动作组': 'Run selected action group',
