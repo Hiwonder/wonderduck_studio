@@ -73,7 +73,7 @@ npm ci
 npm run build   # outputs to console/web/build/
 ```
 
-To cross-compile `webpadd` and deploy updated Studio builds to your physical WonderDuck, follow the build and sync commands in [Hiwonder/wonderduck](https://github.com/Hiwonder/wonderduck#cross-compile-on-a-computer).
+To cross-compile `webpadd` and deploy updated Studio builds to your physical WonderDuck, follow the build and sync commands in the [Update, Build & Deployment Guide](https://github.com/Hiwonder/wonderduck/blob/main/docs/update-and-deployment.md#cross-compile-on-a-computer).
 
 ---
 
@@ -85,5 +85,5 @@ To cross-compile `webpadd` and deploy updated Studio builds to your physical Won
 ## Related Links
 
 - **Official Wiki**: https://wiki.hiwonder.com/projects/WonderDuck/en/latest/
-- **Buy WonderDuck**: https://www.hiwonder.com/products/wonderduck
+- **Buy WonderDuck**: [Hiwonder Official Store](https://www.hiwonder.com/products/wonderduck) · [Amazon US](https://www.amazon.com/dp/B0HT3L5KDB)
 - **Community Forum**: https://forum.hiwonder.com/
