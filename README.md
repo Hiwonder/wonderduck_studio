@@ -24,7 +24,7 @@
 **WonderDuck Studio** is the onboard web console running on the WonderDuck robot (`http://DEVICE_IP:8090`). Built with a lightweight Python backend (`console/server.py`), a Vite + Three.js web frontend (`console/web/`), and a Rust web gamepad bridge (`webpadd/`), Studio connects you to the robot over Wi-Fi with zero client installation.
 
 > [!NOTE]
-> Use the console on a trusted local network. For full robot firmware updates, OTA recovery, and cross-compilation instructions, see the main repository **[Hiwonder/wonderduck](https://github.com/Hiwonder/wonderduck)** ([Gitee mirror](https://gitee.com/hiwonder_official/wonderduck)).
+> Use the console on a trusted local network. For full robot firmware updates, OTA recovery, and cross-compilation instructions, see the main repository **[Hiwonder/wonderduck](https://github.com/Hiwonder/wonderduck)**.
 
 ---
 
@@ -36,7 +36,7 @@
 | **Web Console (Studio)** | **[Hiwonder/wonderduck_studio](https://github.com/Hiwonder/wonderduck_studio)** *(this repo)* | Robot web console (`:8090`), 3D IMU viewer, servo calibration & ONNX model deployment |
 | **RL Training Stack** | **[Hiwonder/wonderduck_rl](https://github.com/Hiwonder/wonderduck_rl)** | MuJoCo Warp PPO training & ONNX policy export for direct upload into Studio |
 | **Hardware CAD & PCB** | **[Hiwonder/wonderduck_hardware](https://github.com/Hiwonder/wonderduck_hardware)** | Open-source 3D STL files and RK3566 / power board schematics |
-| **Online Simulator** | **[wonderrl.hiwonder.com](https://wonderrl.hiwonder.com/WonderDuck/Simulator/)** | Quick browser try-out of built-in policies ([China Mirror](https://wonderrl.hiwonder.com.cn/WonderDuck/Simulator/)) |
+| **Online Simulator** | **[wonderrl.hiwonder.com](https://wonderrl.hiwonder.com/WonderDuck/Simulator/)** | Quick browser try-out of built-in policies |
 
 ---
 
@@ -85,5 +85,5 @@ To cross-compile `webpadd` and deploy updated Studio builds to your physical Won
 ## Related Links
 
 - **Official Wiki**: https://wiki.hiwonder.com/projects/WonderDuck/en/latest/
-- **Buy WonderDuck**: [Global Store](https://www.hiwonder.com/products/wonderduck) · [China Tmall](https://detail.tmall.com/item.htm?id=1098489279281)
-- **Community Forum**: [Global Forum](https://forum.hiwonder.com/) · [China Forum](https://forum.hiwonder.com.cn/)
+- **Buy WonderDuck**: https://www.hiwonder.com/products/wonderduck
+- **Community Forum**: https://forum.hiwonder.com/
