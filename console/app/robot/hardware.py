@@ -66,7 +66,11 @@ class Hardware(ServoLayout):
         self.i2c_transport_script = Path(i2c_transport_script) if i2c_transport_script else resolve_transport_script(source)
         self.i2c_device_factory = i2c_device_factory
         self.i2c_reader = None
-        spec = importlib.util.spec_from_file_location("imu_live", Path(source) / "imu-live.py")
+        source_dir = Path(source)
+        imu_script = source_dir / "diagnostics/imu-live.py"
+        if not imu_script.is_file():
+            imu_script = source_dir / "imu-live.py"
+        spec = importlib.util.spec_from_file_location("imu_live", imu_script)
         self.live = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.live)
         sensor_spec = importlib.util.spec_from_file_location(

@@ -423,6 +423,15 @@ class StudioController:
         try:
             # Do not hold the Studio lock while the robot is sitting: state
             # snapshots and unrelated status requests must remain responsive.
+            if workspace == "status" and self._status_startup_blocked():
+                with self.lock:
+                    self.rest_transition_client = None
+                    if self.rest_transition_departing:
+                        return self.switch(client, "system")
+                    result = self.switch(client, workspace)
+                    if result.get("ready"):
+                        result["warning"] = "控制循环等待设备启动检查，设备状态仅可查看。"
+                    return result
             fallback = False
             try:
                 if retry_unconfirmed:
@@ -512,6 +521,13 @@ class StudioController:
                 if previous_status_seen is not None and not retry_unconfirmed:
                     self._set_status_viewer(client, True)
             raise
+
+    def _status_startup_blocked(self):
+        try:
+            health = self.observer.query((("robot.health", {}),), timeout=.5)["robot.health"]
+        except (OSError, KeyError, TypeError, ValueError):
+            return False
+        return health.get("degraded") is True and (health.get("control_loop") or {}).get("ticks") == 0
 
     def _switch_partial_servo_workspace(self, client, workspace):
         controller = self._require(client, SERVO_WORKSPACES)

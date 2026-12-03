@@ -128,6 +128,14 @@ class PendingModelTests(unittest.TestCase):
         self.assertEqual(self.events, [])
         self.assertTrue(self.motion_enabled)
 
+    def test_builtin_model_can_be_staged_without_a_loaded_slot(self):
+        with patch.object(self.manager, "_rpc", side_effect=AssertionError("unexpected robotd query")):
+            staged = self.stage("kick_right", b"replacement")
+        self.assertEqual(staged["status"], "staged")
+        self.assertEqual(staged["model"]["id"], "kick_right")
+        self.assertEqual(self.manager.list_pending(), [staged["model"]])
+        self.assertEqual(self.events, [])
+
     def test_custom_models_are_listed_after_the_shared_apply(self):
         self.supports_custom_models = True
         local_model = self.root / "first.onnx"

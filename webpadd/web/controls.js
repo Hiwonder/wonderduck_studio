@@ -138,6 +138,7 @@ import { bindMotionInput } from './motion-input.js';
       const batteryIndicator = document.querySelector("#battery-indicator");
       const lowVoltageAlert = document.querySelector("#low-voltage-alert");
       let lowVoltageWarning = false;
+      let lastLowVoltageAlertAt = -Infinity;
       const batteryFill = document.querySelector("#battery-fill");
       const motorStatus = document.querySelector("#motor-status");
       const cpuStatus = document.querySelector("#cpu-status");
@@ -239,26 +240,7 @@ import { bindMotionInput } from './motion-input.js';
       const headPositionSetting = document.querySelector('#head-position-setting');
       const followStopArea = document.querySelector('#follow-stop-area');
       const followAreaDeadzone = document.querySelector('#follow-area-deadzone');
-      const personDefaults = {headPosition: 2100, area: 426667, areaDeadzone: 106667};
-      const targetHeadDefault = 2200;
-      const personAreaFields = [
-        {field: 'area', key: 'person-follow-stop-area', input: followStopArea, min: 1},
-        {field: 'areaDeadzone', key: 'person-follow-area-deadzone', input: followAreaDeadzone, min: 0},
-      ];
-      for (const {field, key, input, min} of personAreaFields) {
-        const saved = localStorage.getItem(`${key}-960p`);
-        const legacy = localStorage.getItem(key);
-        const valid = value => value !== null && Number.isSafeInteger(Number(value)) && Number(value) >= min;
-        let value = personDefaults[field];
-        if (valid(saved)) value = Number(saved);
-        else if (valid(legacy)) {
-          value = Math.min(Number.MAX_SAFE_INTEGER,
-            Math.round(Number(legacy) * (personAreaReferencePixels / (1280 * 720))));
-          localStorage.setItem(`${key}-960p`, String(value));
-        }
-        pages.person.limits[field] = value;
-        input.value = String(value);
-      }
+      let visionSettings = null;
       let headPositionState = 'idle', headPositionWanted = false, headCenterPending = false;
       let headPitchTimer = null;
       const currentHeadPositionScope = () => targetHeadOnly() ? 'target_tracking'
@@ -266,33 +248,19 @@ import { bindMotionInput } from './motion-input.js';
           : pickupPage() ? trackingScope : 'line';
       let headPositionScope = 'target';
       let targetHeadHome = null, headPositionTarget = null;
-      const headPositionKey = scope => `${scope}-follow-head-position`;
-      const defaultHeadPitch = scope => scope === 'target_tracking' ? targetHeadHome
-        : scope === 'person' ? personDefaults.headPosition : targetHeadDefault;
-      const savedHeadPitch = scope => {
-        const value = localStorage.getItem(headPositionKey(scope));
-        return value !== null && value.trim() !== '' && Number.isInteger(Number(value))
-          ? clampHeadPitch(Number(value)) : defaultHeadPitch(scope);
-      };
+      const headPositionKey = scope => `${scope}_pitch`;
+      const savedHeadPitch = scope => visionSettings?.[headPositionKey(scope)] ?? targetHeadHome;
       const showHeadPitch = pitch => {
         headPositionTarget = pitch;
         headPosition.value = pitch === null ? '' : String(pitch);
-        headPositionSlider.value = String(pitch ?? targetHeadDefault);
+        if (pitch !== null) headPositionSlider.value = String(pitch);
       };
       const applyHeadPositionScope = scope => showHeadPitch(savedHeadPitch(scope));
       const restoreHeadPosition = scope => {
-        localStorage.setItem(headPositionKey(scope), String(defaultHeadPitch(scope) ?? ''));
+        const key = headPositionKey(scope);
+        visionSettings[key] = settingsDefaults.vision[key];
         applyHeadPositionScope(scope);
       };
-      const legacyPersonPitch = localStorage.getItem(headPositionKey('person'));
-      if (['2200', '2150'].includes(legacyPersonPitch) && localStorage.getItem('person-id31-limits-version') === null) {
-        localStorage.setItem(headPositionKey('person'), String(personDefaults.headPosition));
-      }
-      localStorage.setItem('person-id31-limits-version', '1');
-      const legacyLinePitch = localStorage.getItem(headPositionKey('target'));
-      if (legacyLinePitch !== null && localStorage.getItem(headPositionKey('line')) === null) {
-        localStorage.setItem(headPositionKey('line'), legacyLinePitch);
-      }
       applyHeadPositionScope(headPositionScope);
       const trackingStop = document.querySelector('#tracking-stop');
       const coordinatedStatus = document.querySelector("#coordinated-status");
@@ -787,6 +755,19 @@ import { bindMotionInput } from './motion-input.js';
           setValidity(input.nextElementSibling, '');
         }
       };
+      const applyVisionSettings = saved => {
+        visionSettings = {...saved};
+        applyHeadPositionScope(headPositionScope);
+        pages.person.limits.area = visionSettings.person_stop_area;
+        pages.person.limits.areaDeadzone = visionSettings.person_area_deadzone;
+        followStopArea.value = String(pages.person.limits.area);
+        followAreaDeadzone.value = String(pages.person.limits.areaDeadzone);
+        setValidity(followStopArea, '');
+        setValidity(followAreaDeadzone, '');
+        window.dispatchEvent(new CustomEvent('person-settings-loaded', {detail: {
+          model: visionSettings.person_model, confidence: visionSettings.person_confidence,
+        }}));
+      };
       const applySettings = (saved, forceColor = false) => {
         if (!saved) return;
         applyingSettings = true;
@@ -794,6 +775,7 @@ import { bindMotionInput } from './motion-input.js';
         applyTurn(saved.turn_speed, false);
         applyMazeSettings(saved.maze);
         applyLineSettings(saved.tracking);
+        applyVisionSettings(saved.vision ?? settingsDefaults.vision);
         const threshold = document.querySelector('#color-threshold');
         threshold.value = String(saved.color_threshold);
         threshold.dispatchEvent(new Event('input'));
@@ -837,6 +819,7 @@ import { bindMotionInput } from './motion-input.js';
             deadzone: [...pages.line.deadzone],
             gains: pages.line.gains.map(axis => [...axis]),
           },
+          vision: {...visionSettings},
           color_threshold: Number(document.querySelector('#color-threshold').value),
           color_reference: colorReference,
           object_label: objectLabelPreference,
@@ -856,17 +839,19 @@ import { bindMotionInput } from './motion-input.js';
           clearPendingSettingsStatus();
           return;
         }
+        const visionBase = JSON.parse(pendingSettingsJson ?? savedSettingsJson)?.vision ?? settingsDefaults.vision;
+        const request = {type: 'save_settings', request_id: ++settingsRequest, settings: saved, vision_base: visionBase};
         if (settingsSaving) {
           settingsDirty = false;
-          session.send({type: 'save_settings', request_id: ++settingsRequest, settings: saved});
+          session.send(request);
           return;
         }
         settingsSaving = true; settingsDirty = false;
         pendingSettingsJson = serialized;
-        settingsPendingId = ++settingsRequest;
+        settingsPendingId = request.request_id;
         resetSettings.disabled = true;
         setSettingsNotice('saving', '正在自动保存…');
-        session.send({type: 'save_settings', request_id: settingsPendingId, settings: saved});
+        session.send(request);
       };
       const queueSettings = () => {
         if (!settingsLoaded || applyingSettings) return;
@@ -983,13 +968,8 @@ import { bindMotionInput } from './motion-input.js';
         profile.phaseTimer = setTimeout(() => flushPhaseSettings(false, scope), 250);
       };
       const restorePersonLimits = () => {
-        for (const {field, key, input} of personAreaFields) {
-          pages.person.limits[field] = personDefaults[field];
-          input.value = String(personDefaults[field]);
-          setValidity(input, '');
-          localStorage.setItem(`${key}-960p`, input.value);
-        }
-        window.dispatchEvent(new Event('person-confidence-reset'));
+        const {person_stop_area, person_area_deadzone, person_confidence, person_model} = settingsDefaults.vision;
+        applyVisionSettings({...visionSettings, person_stop_area, person_area_deadzone, person_confidence, person_model});
       };
       const canRestoreFeatureParameters = () => {
         const page = document.body.dataset.consolePage;
@@ -998,7 +978,8 @@ import { bindMotionInput } from './motion-input.js';
         if (!settingsLoaded || !settingsReady() || vision.awaitingTarget || lineRun.pending
           || otherTracking || mazeRun.active || mazeRun.pending) return false;
         if (page === 'target') return !!headSettingsDefaults && targetHeadHome !== null && !headSettingsSaving;
-        if (page === 'line' || page === 'maze') return !!settingsDefaults && !settingsSaving;
+        if (page === 'line') return !!settingsDefaults && !settingsSaving && targetHeadHome !== null;
+        if (page === 'maze') return !!settingsDefaults && !settingsSaving;
         if (page !== 'pickup' && page !== 'person') return false;
         const profile = trackingProfile();
         return coordinatedLeaseReady && !profile.coordinatedSaving && !profile.phaseSaving;
@@ -1015,6 +996,8 @@ import { bindMotionInput } from './motion-input.js';
           restoreHeadPosition(headPositionScope);
           applyHeadSettings(headSettingsDefaults);
           if (coordinatedRun.active) sendCoordinated('update', vision.target, headPositionTarget);
+          queueSettings();
+          flushSettings();
           queueHeadSettings();
           flushHeadSettings();
         } else if (page === 'maze') {
@@ -1031,6 +1014,8 @@ import { bindMotionInput } from './motion-input.js';
             flushSettings();
           } else {
             if (person) restorePersonLimits();
+            queueSettings();
+            flushSettings();
             applyCoordinatedSettings(person ? personCoordinatedDefaults : coordinatedDefaults);
             applyPhaseSettings(person ? personPhaseDefaults : phaseDefaults);
             queueCoordinatedSettings();
@@ -1067,17 +1052,7 @@ import { bindMotionInput } from './motion-input.js';
         applyHeadSettings(headSettingsDefaults);
         applyCoordinatedSettings(trackingScope === 'person' ? personCoordinatedDefaults : coordinatedDefaults);
         applyPhaseSettings(trackingScope === 'person' ? personPhaseDefaults : phaseDefaults);
-        restoreHeadPosition(headPositionScope);
-        localStorage.removeItem(headPositionKey('target_tracking'));
         headPositionWanted = false;
-        restorePersonLimits();
-        const followDefaults = {
-          'person-follow-head-position': personDefaults.headPosition,
-          'target-follow-head-position': targetHeadDefault,
-          'pickup_after-follow-head-position': targetHeadDefault,
-          'line-follow-head-position': targetHeadDefault,
-        };
-        for (const [key, value] of Object.entries(followDefaults)) localStorage.setItem(key, String(value));
         applySpeed(settingsDefaults.linear_speed);
         queueSettings(); queueHeadSettings();
         for (const [scope, profile] of Object.entries(trackingProfiles)) {
@@ -1163,8 +1138,8 @@ import { bindMotionInput } from './motion-input.js';
         const pickupProfileReady = scope => trackingProfiles[scope].coordinatedReady && trackingProfiles[scope].phaseReady;
         const parametersReady = targetHeadOnly()
           ? settingsLoaded && !!headSettingsDefaults && headPositionTarget !== null
-          : lineFollowing() ? settingsLoaded && lineSpeedInput.validity.valid
-            : coordinatedLeaseReady;
+          : lineFollowing() ? settingsLoaded && lineSpeedInput.validity.valid && headPositionTarget !== null
+            : coordinatedLeaseReady && settingsLoaded && headPositionTarget !== null;
         const preparing = pendingFeatureStart?.page === selectedPage && isVisionPage();
         const startBlocked = !configured || !visionDirect[visionSource] || busy || pendingFeatureStart !== null
           || mazeRun.active || mazeRun.pending || !session.open;
@@ -1624,12 +1599,13 @@ import { bindMotionInput } from './motion-input.js';
         }
       };
       const commitHeadPosition = pitch => {
-        if (!Number.isFinite(pitch)) {
+        if (!visionSettings || !settingsLoaded || !Number.isFinite(pitch)) {
           showHeadPitch(headPositionTarget);
           return;
         }
         showHeadPitch(clampHeadPitch(pitch));
-        localStorage.setItem(headPositionKey(headPositionScope), headPosition.value);
+        visionSettings[headPositionKey(headPositionScope)] = headPositionTarget;
+        queueSettings();
         if (lineFollowing() && (lineRun.active || lineRun.pending)) {
           if (lineRun.active) sendTracking('update', null, headPositionTarget);
         } else if ((targetHeadOnly() || selectedPage === pages.person) && (coordinatedRun.active || coordinatedRun.pending)) {
@@ -1674,7 +1650,8 @@ import { bindMotionInput } from './motion-input.js';
           setNotice('停止面积需要填写大于零的整数', true);
         } else {
           pages.person.limits.area = followStopArea.valueAsNumber;
-          localStorage.setItem('person-follow-stop-area-960p', String(pages.person.limits.area));
+          visionSettings.person_stop_area = pages.person.limits.area;
+          queueSettings();
           updateCoordinated();
         }
         updateTrackingButton();
@@ -1692,7 +1669,8 @@ import { bindMotionInput } from './motion-input.js';
           setNotice('面积死区需要填写非负整数', true);
         } else {
           pages.person.limits.areaDeadzone = followAreaDeadzone.valueAsNumber;
-          localStorage.setItem('person-follow-area-deadzone-960p', String(pages.person.limits.areaDeadzone));
+          visionSettings.person_area_deadzone = pages.person.limits.areaDeadzone;
+          queueSettings();
           updateCoordinated();
         }
         updateTrackingButton();
@@ -1701,7 +1679,7 @@ import { bindMotionInput } from './motion-input.js';
         if (!studioActive || !state.active || !session.open || motionUnavailable()
           || !vision.awaitingTarget || !vision.targetReady || !visionDirect[visionSource]
           || lineRun.pending || coordinatedOwner !== null
-          || (targetHeadOnly() && headPositionTarget === null)) return;
+          || ((targetHeadOnly() || lineFollowing()) && headPositionTarget === null)) return;
         if (headPositionState !== 'idle') {
           reconcileHeadPosition();
           return;
@@ -1886,6 +1864,11 @@ import { bindMotionInput } from './motion-input.js';
         if (visionSource !== 'object') return;
         visionDirect.object = false;
         resetVisionTracking();
+      });
+      window.addEventListener('person-settings-change', event => {
+        if (!visionSettings || !settingsLoaded) return;
+        Object.assign(visionSettings, event.detail);
+        queueSettings();
       });
       const selectVisionSource = selected => {
         if (selected === visionSource) return;
@@ -2197,7 +2180,11 @@ import { bindMotionInput } from './motion-input.js';
         const batteryDescription = batteryVolts === null ? batteryLabel : `${batteryLabel}，${batteryVolts.toFixed(2)} V`;
         if (typeof status.low_voltage?.warning_active === 'boolean') {
           const warning = status.low_voltage.warning_active;
-          if (!embeddedStudio && warning && !lowVoltageWarning) lowVoltageAlert.showModal();
+          const now = performance.now();
+          if (!embeddedStudio && warning && !lowVoltageAlert.open && now - lastLowVoltageAlertAt >= 30_000) {
+            lowVoltageAlert.showModal();
+            lastLowVoltageAlertAt = now;
+          }
           if (!warning && lowVoltageAlert.open) lowVoltageAlert.close();
           lowVoltageWarning = warning;
         }
@@ -2373,11 +2360,27 @@ import { bindMotionInput } from './motion-input.js';
         }
       };
       const applyTurn = (rawValue, send = true) => {
-        const value = Math.max(0, Math.min(1, Number(rawValue)));
+        const value = Math.max(0, Math.min(Number(turnInput.max), Number(rawValue)));
         if (!Number.isFinite(value)) return;
         turnSpeed = value; turnInput.value = value.toFixed(1); turnRange.value = value;
         if (send) applySpeed(linearSpeed);
       };
+      let debugSpeedRequested = false;
+      const syncDebugSpeed = () => {
+        if (!session.open) return;
+        const enabled = studioActive && !document.hidden && document.body.dataset.consolePage === 'control'
+          && document.documentElement.dataset.debugMode === 'on';
+        if (enabled || debugSpeedRequested) {
+          session.send({ type: 'set_speed_debug', enabled });
+        }
+        debugSpeedRequested = enabled;
+      };
+      new MutationObserver(syncDebugSpeed).observe(document.documentElement, {
+        attributes: true, attributeFilter: ['data-debug-mode'],
+      });
+      document.addEventListener('visibilitychange', syncDebugSpeed);
+      window.addEventListener('console-page-changed', syncDebugSpeed);
+      setInterval(syncDebugSpeed, 1000);
       const applyObstacle = (settings) => {
         if (!settings) return;
         if (tofEnabled) confirmedObstacle = settings;
@@ -2443,6 +2446,12 @@ import { bindMotionInput } from './motion-input.js';
         setText(controlBusy, otherController ? controller || '其他设备正在控制' : '');
         controlBusy.hidden = !otherController;
         const previousLinearSpeed = linearSpeed, previousTurnSpeed = turnSpeed;
+        if (Number.isFinite(controls.linear_speed_max)) {
+          speedRange.max = speedInput.max = String(controls.linear_speed_max);
+        }
+        if (Number.isFinite(controls.turn_speed_max)) {
+          turnRange.max = turnInput.max = String(controls.turn_speed_max);
+        }
         applySpeed(controls.linear_speed, false); applyTurn(controls.turn_speed, false);
         if (mazeRun.active && (linearSpeed !== previousLinearSpeed || turnSpeed !== previousTurnSpeed)) sendMaze('update');
         if (tofEnabled && !obstaclePending) {
@@ -2489,6 +2498,7 @@ import { bindMotionInput } from './motion-input.js';
           setText(controlBusy, '');
           zero();
           setConnected(true, "");
+          syncDebugSpeed();
           window.__visionControlToken = message.vision_token || null;
           window.dispatchEvent(new Event('vision-control-token'));
           targetHeadHome = headPitchInRange(message.head_home_pitch_raw) ? message.head_home_pitch_raw : null;
@@ -2537,6 +2547,7 @@ import { bindMotionInput } from './motion-input.js';
           }
           const saved = message.settings;
           if (saved) saved.tracking.line_target_x ??= 160;
+          if (saved) saved.vision ??= settingsDefaults.vision;
           applySettings(draft || saved || settingsDefaults);
           applyHeadSettings(headDraft || message.head_settings);
           applyTrackingProfile(document.body.dataset.consolePage === 'person' ? 'person' : trackingScope);

@@ -27,6 +27,8 @@ pub(super) struct Settings {
     pub(super) turn_speed: f64,
     pub(super) maze: MazeSettings,
     pub(super) tracking: TrackingSettings,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) vision: Option<VisionSettings>,
     pub(super) color_threshold: f64,
     pub(super) color_reference: Option<ColorReference>,
     pub(super) object_label: Option<u8>,
@@ -61,6 +63,57 @@ pub(super) struct TrackingSettings {
 
 fn default_line_speed() -> f64 {
     0.15
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct VisionSettings {
+    pub(super) line_pitch: Option<u16>,
+    pub(super) target_tracking_pitch: Option<u16>,
+    pub(super) target_pitch: u16,
+    pub(super) pickup_after_pitch: u16,
+    pub(super) person_pitch: u16,
+    pub(super) person_stop_area: u64,
+    pub(super) person_area_deadzone: u64,
+    pub(super) person_confidence: f32,
+    pub(super) person_model: Option<super::object_detection::PersonModel>,
+}
+
+impl Default for VisionSettings {
+    fn default() -> Self {
+        Self {
+            line_pitch: None,
+            target_tracking_pitch: None,
+            target_pitch: 2200,
+            pickup_after_pitch: 2200,
+            person_pitch: 2100,
+            person_stop_area: 426_667,
+            person_area_deadzone: 106_667,
+            person_confidence: super::person_models::DEFAULT_PERSON_CONFIDENCE,
+            person_model: None,
+        }
+    }
+}
+
+impl VisionSettings {
+    fn valid(&self) -> bool {
+        [self.line_pitch, self.target_tracking_pitch, Some(self.target_pitch),
+            Some(self.pickup_after_pitch), Some(self.person_pitch)]
+            .into_iter().flatten().all(|pitch| proto::HEAD_PITCH_POSITION_RANGE.contains(&pitch))
+            && (1..=9_007_199_254_740_991).contains(&self.person_stop_area)
+            && self.person_area_deadzone <= 9_007_199_254_740_991
+            && super::object_detection::valid_person_confidence(self.person_confidence)
+    }
+
+    fn merge_changes(&mut self, requested: Self, base: Self) {
+        macro_rules! update_fields {
+            ($($field:ident),+ $(,)?) => {
+                $(if requested.$field != base.$field { self.$field = requested.$field; })+
+            };
+        }
+        update_fields!(line_pitch, target_tracking_pitch, target_pitch, pickup_after_pitch,
+            person_pitch, person_stop_area, person_area_deadzone, person_confidence, person_model);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -307,6 +360,7 @@ impl Default for Settings {
                 reference_area: Some(0.0869), line_speed: default_line_speed(), line_target_x: Some(160.0), deadzone: [0.1, 0.05],
                 gains: [[0.5, 0.04, 0.01], [0.5, 0.04, 0.01]],
             },
+            vision: Some(VisionSettings::default()),
             color_threshold: 0.37, color_reference: None, object_label: Some(0),
             obstacle: proto::ObstacleParams::default(),
             low_voltage: proto::LowVoltageParams::default(),
@@ -347,6 +401,7 @@ impl Settings {
             && (0.0..=MAX_ANGULAR).contains(&self.turn_speed)
             && maze.valid()
             && tracking.valid()
+            && self.vision.as_ref().is_none_or(VisionSettings::valid)
             && self.color_threshold.is_finite()
             && (0.0..=1.0).contains(&self.color_threshold)
             && self.color_reference.as_ref().is_none_or(ColorReference::valid)
@@ -442,7 +497,16 @@ impl Store {
         })
     }
 
-    pub(super) fn save(&mut self, mut settings: Settings) -> Result<(), String> {
+    pub(super) fn save(&mut self, mut settings: Settings, vision_base: Option<VisionSettings>) -> Result<(), String> {
+        let saved_vision = self.value.as_ref().and_then(|saved| saved.vision.clone());
+        match (settings.vision.take(), vision_base) {
+            (Some(requested), Some(base)) => {
+                let mut vision = saved_vision.unwrap_or_default();
+                vision.merge_changes(requested, base);
+                settings.vision = Some(vision);
+            }
+            (requested, _) => settings.vision = requested.or(saved_vision),
+        }
         if !settings.valid() {
             return Err("页面参数包含无效值，未保存".into());
         }
@@ -641,7 +705,7 @@ pub(super) async fn set_gamepad_idle(
 }
 
 /// Lock, write, sync and replace each independent settings file.
-fn write_json(path: &Path, value: &impl Serialize) -> std::io::Result<()> {
+pub(super) fn write_json(path: &Path, value: &impl Serialize) -> std::io::Result<()> {
     let dir = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
     fs::create_dir_all(dir)?;
     let lock = fs::OpenOptions::new().create(true).write(true).truncate(false)

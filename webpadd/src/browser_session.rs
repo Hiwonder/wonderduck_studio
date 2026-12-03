@@ -393,7 +393,8 @@ fn settings_save(message: BrowserMessage) -> Result<(u64, SettingsSave), Browser
         BrowserMessage::SaveSettings {
             request_id,
             settings,
-        } => Ok((request_id, SettingsSave::Page(request_id, settings))),
+            vision_base,
+        } => Ok((request_id, SettingsSave::Page(request_id, settings, vision_base))),
         BrowserMessage::SaveHeadSettings {
             request_id,
             settings,
@@ -436,8 +437,8 @@ async fn save_settings(
 ) {
     while let Some(requested) = save_rx.recv().await {
         let reply = match requested {
-            SettingsSave::Page(request_id, requested) => {
-                dispatch_save_settings(request_id, requested, &save_state).await
+            SettingsSave::Page(request_id, requested, vision_base) => {
+                dispatch_save_settings(request_id, requested, vision_base, &save_state).await
             }
             SettingsSave::Head(request_id, requested) => {
                 dispatch_save_head_settings(request_id, requested, &save_state).await
@@ -537,6 +538,10 @@ async fn handle_command(
             turn_speed,
         } => {
             let reply = dispatch_speed(session, linear_speed, turn_speed, &state).await;
+            output.send(BrowserReply::new(reply)).await?;
+        }
+        BrowserMessage::SetSpeedDebug { enabled } => {
+            let reply = dispatch_speed_debug(session, enabled, &state).await;
             output.send(BrowserReply::new(reply)).await?;
         }
         BrowserMessage::SaveSettings { .. }

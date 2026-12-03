@@ -86,14 +86,17 @@ pub(super) async fn leave_studio_workspace(session: u64, request_id: u64, return
     }
 }
 
-pub(super) async fn dispatch_save_settings(request_id: u64, requested: settings::Settings, state: &AppState) -> ServerMessage {
+pub(super) async fn dispatch_save_settings(
+    request_id: u64, requested: settings::Settings, vision_base: Option<settings::VisionSettings>,
+    state: &AppState,
+) -> ServerMessage {
     let error = |reason| ServerMessage::SettingsResult {request_id, accepted: false, reason: Some(reason)};
     if !requested.valid() {
         return error("页面参数无效，未保存".into());
     }
     let mut guard = state.settings.lock().await;
     let mut pending = guard.clone();
-    match tokio::task::spawn_blocking(move || pending.save(requested).map(|()| pending)).await {
+    match tokio::task::spawn_blocking(move || pending.save(requested, vision_base).map(|()| pending)).await {
         Ok(Ok(saved)) => {
             *guard = saved;
             ServerMessage::SettingsResult {request_id, accepted: true, reason: None}
@@ -220,6 +223,14 @@ pub(super) async fn dispatch_maze(session: u64, params: proto::MazeParams, state
 }
 
 pub(super) async fn dispatch_motion_tracking(session: u64, mut params: proto::MotionTrackingParams, state: &AppState) -> ServerMessage {
+    if params.action == proto::MotionTrackingAction::Start
+        && params.line_speed.is_some() && params.initial_pitch.is_none()
+    {
+        params.initial_pitch = Some(state.settings.lock().await.value.as_ref()
+            .and_then(|settings| settings.vision.as_ref())
+            .and_then(|vision| vision.line_pitch)
+            .unwrap_or(duck_control::hx::PHYSICAL_HOME_ENCODER_TARGETS[6]));
+    }
     let response = |accepted, reason| ServerMessage::MotionTrackingResult { action: params.action, accepted, reason };
     if !params.valid() {
         return response(false, Some("目标坐标或 PID 参数无效".into()));
@@ -415,7 +426,7 @@ pub(super) async fn dispatch_speed(
     state: &AppState,
 ) -> ServerMessage {
     if !linear_speed.is_finite()
-        || !(MIN_LINEAR_SPEED..=MAX_LINEAR).contains(&linear_speed)
+        || linear_speed < MIN_LINEAR_SPEED
         || !turn_speed.is_finite()
         || !(0.0..=MAX_ANGULAR).contains(&turn_speed)
     {
@@ -423,15 +434,36 @@ pub(super) async fn dispatch_speed(
             message: format!("线速度范围0～{MAX_LINEAR} m/s，转向范围0～{MAX_ANGULAR} rad/s"),
         };
     }
-    let mut control = state.control.lock().await;
-    if control.owner.is_some_and(|owner| owner != session) {
+    let _update = state.manual_speed_lock.lock().await;
+    if state.control.lock().await.owner.is_some_and(|owner| owner != session) {
         return ServerMessage::Error { message: "控制权已被其他设备占用".into() };
     }
-    control.linear_speed = linear_speed;
-    control.turn_speed = turn_speed;
-    ServerMessage::Controls {
-        controls: control.view_for(Some(session), Instant::now()),
-    }
+    let limits = proto::ManualSpeed { linear: linear_speed, turn: turn_speed };
+    update_manual_speed(session, state, proto::ManualSpeedParams { limits: Some(limits), debug: None }).await
+}
+
+pub(super) async fn dispatch_speed_debug(session: u64, enabled: bool, state: &AppState) -> ServerMessage {
+    let _update = state.manual_speed_lock.lock().await;
+    update_manual_speed(session, state, proto::ManualSpeedParams { limits: None, debug: Some(enabled) }).await
+}
+
+async fn update_manual_speed(session: u64, state: &AppState, params: proto::ManualSpeedParams) -> ServerMessage {
+    let Ok(status) = robot_manual_speed(&state.socket, params).await else {
+        return ServerMessage::Error { message: "共享速度上限设置失败".into() };
+    };
+    let mut control = state.control.lock().await;
+    control.update_manual_speed(status);
+    ServerMessage::Controls { controls: control.view_for(Some(session), Instant::now()) }
+}
+
+pub(super) async fn robot_manual_speed(socket: &Path, params: proto::ManualSpeedParams) -> Result<proto::ManualSpeedResult, String> {
+    let deadline = Duration::from_millis(500);
+    timeout(deadline, async {
+        let (read, mut write) = UnixStream::connect(socket).await.map_err(|error| error.to_string())?.into_split();
+        let mut reader = BufReader::new(read);
+        send_request_timed(&mut reader, &mut write, 1,
+            &proto::Call::RobotManualSpeed(params), deadline).await
+    }).await.map_err(|_| "设置共享速度上限超时".to_owned())?
 }
 
 pub(super) async fn dispatch_obstacle(

@@ -89,6 +89,23 @@ class WorkspaceLeaveTests(unittest.TestCase):
             rest.assert_not_called()
         self.assertEqual(self.studio.client_workspaces["test-client"][0], "system")
 
+    def test_device_status_opens_during_startup_check(self):
+        self.studio.observer.query.return_value = {
+            "robot.health": {"degraded": True, "control_loop": {"ticks": 0}},
+        }
+        with patch("app.robot.studio.ensure_rest") as rest, \
+                patch.object(self.studio, "_robotd_emergency_release") as release:
+            status, result = self.request(1, {"workspace": "status", "rest_before": True})
+        self.assertEqual(status, 200)
+        self.assertEqual(result["workspace"], "status")
+        self.assertTrue(result["ready"])
+        self.assertIn("设备状态仅可查看", result["warning"])
+        self.assertIsNone(self.studio.rest_transition_client)
+        self.studio.manual_page_guard.ensure.assert_called_with("test-client", status=True)
+        self.studio.controller_factory.assert_not_called()
+        rest.assert_not_called()
+        release.assert_not_called()
+
     def test_switch_from_partial_debug_to_action_keeps_the_lease(self):
         studio = self.studio
         studio.owner, studio.workspace = "test-client", "debug"
