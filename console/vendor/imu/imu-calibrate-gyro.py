@@ -24,6 +24,12 @@ _SPEC = importlib.util.spec_from_file_location(
 LIVE = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(LIVE)
 
+_ACCEL_SPEC = importlib.util.spec_from_file_location(
+    "imu_accel_calibration", Path(__file__).with_name("imu_accel_calibration.py")
+)
+ACCEL = importlib.util.module_from_spec(_ACCEL_SPEC)
+_ACCEL_SPEC.loader.exec_module(ACCEL)
+
 # Quality gates, not sensor accuracy specifications. The robot must be stationary.
 LIMITS = {
     "std_axis_rad_s": 0.02,
@@ -187,11 +193,9 @@ def collect(reader, label, seconds, hz, bias=None, retain=True):
                 corrected = " 校正后=" + vector_text([
                     sample[0][i] - bias[i] for i in range(3)
                 ])
-            print(
-                f"{label} 剩余 {max(0.0, deadline - now):5.1f}s | "
-                f"gyro={vector_text(sample[0])}{corrected} rad/s",
-                flush=True,
-            )
+            progress = f"{label} 剩余 {max(0.0, deadline - now):5.1f}s"
+            print(f"{progress} | gyro={vector_text(sample[0])}{corrected} rad/s", flush=True)
+            ACCEL.console_event(message=progress)
             next_report = now + 1.0
         # Never burst requests to catch up after a slow bus transaction.
         next_sample = max(next_sample + 1.0 / hz, now)
@@ -401,8 +405,8 @@ def run(args):
     )
     if not sys.stdin.isatty():
         raise ValueError("请在交互终端运行，摆放好机器人后按回车开始。")
-    input("确认已支撑、卸力并松手，按回车开始：" if maintenance else
-          "确认已支撑、卸力、停止 robotd 并松手，按回车开始：")
+    ACCEL.wait_for_confirmation("确认已支撑、卸力并松手，按回车开始：" if maintenance else
+                                "确认已支撑、卸力、停止 robotd 并松手，按回车开始：")
     if args.output.exists():
         raise FileExistsError(f"结果文件已存在，拒绝覆盖：{args.output}")
     check_bus_available(args.port)
@@ -549,12 +553,7 @@ def main():
     args = parse_args()
     try:
         if args.sensor == "accel":
-            spec = importlib.util.spec_from_file_location(
-                "imu_accel_calibration", Path(__file__).with_name("imu_accel_calibration.py")
-            )
-            accel = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(accel)
-            return accel.run(args, LIVE, save_report)
+            return ACCEL.run(args, LIVE, save_report)
         if args.check or args.load:
             return check_fixed_calibration(args)
         if args.install_existing is not None:
@@ -569,7 +568,9 @@ def main():
               "\n已取消；若已进入写入阶段，MCU 校准可能已改变，请检查实际状态。", flush=True)
         return 130
     except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
-        print(f"\n校准或安装失败：{error}", file=sys.stderr, flush=True)
+        message = f"校准或安装失败：{error}"
+        print(f"\n{message}", file=sys.stderr, flush=True)
+        ACCEL.console_event(error=message)
         return 1
 
 

@@ -287,10 +287,21 @@
   placeSticks();
   let studioOrigin = null, activeStudioPage = null;
   const softwareUpdate = document.querySelector('#check-software-update');
+  const softwareRollback = document.querySelector('#rollback-software-update');
+  let rollbackBackup = null;
+  function setSoftwareUpdateBusy(busy) {
+    softwareUpdate.disabled = busy;
+    softwareRollback.disabled = busy || !rollbackBackup;
+  }
   softwareUpdate.addEventListener('click', () => {
     if (!studioOrigin || body.dataset.consolePage !== 'system') return;
-    softwareUpdate.disabled = true;
+    setSoftwareUpdateBusy(true);
     window.parent.postMessage({ type: 'studio-software-update-request' }, studioOrigin);
+  });
+  softwareRollback.addEventListener('click', () => {
+    if (!studioOrigin || body.dataset.consolePage !== 'system' || !rollbackBackup) return;
+    setSoftwareUpdateBusy(true);
+    window.parent.postMessage({ type: 'studio-software-rollback-request', backupId: rollbackBackup.id }, studioOrigin);
   });
   const feedbackNodes = ['notice', 'settings-status', 'connection', 'coordinated-status', 'maze-status', 'camera-status']
     .map(id => document.getElementById(id));
@@ -358,11 +369,11 @@
     if (node.id === 'coordinated-status' && !isVisionPage(activeStudioPage)) return;
     const visibleText = node.textContent.trim();
     const sourceText = (window.WonderduckLanguage?.sourceText(node) || visibleText).trim();
-    const error = node.classList.contains('error')
-      || (node.id !== 'notice' && /失败|无效|不可用|中断|未连接|已断开|超时|错误/.test(sourceText));
     const settingsStatus = node.id === 'settings-status';
+    const error = node.classList.contains('error') || node.dataset.state === 'error'
+      || node.dataset.state === 'disconnected';
     // Keep a failed save visible during editing and retries, including slider drags.
-    if (settingsStatus && !error && sourceText && sourceText !== '参数已自动保存') return;
+    if (settingsStatus && !error && sourceText && node.dataset.state !== 'saved') return;
     if (!sourceText || (!error && (settingsStatus || node.id === 'camera-status'))) {
       const hadState = previousStates.delete(node);
       if (!sourceText || settingsStatus) previousErrors.delete(node);
@@ -377,7 +388,7 @@
       previousStates.set(node, state);
       if (error && previousErrors.get(node) === sourceText) return;
       if (error) previousErrors.set(node, sourceText);
-      else if (node.id !== 'camera-status' && (node.id !== 'connection' || sourceText.includes('已连接'))) previousErrors.delete(node);
+      else if (node.id !== 'camera-status' && (node.id !== 'connection' || node.dataset.state === 'connected')) previousErrors.delete(node);
     }
     sendFeedback(sourceText, error, node, routine);
   }
@@ -385,7 +396,7 @@
     for (const node of feedbackNodes) {
       if (node) {
         new MutationObserver(() => forwardFeedback(node)).observe(node, {
-          childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['class'],
+          childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['class', 'data-state'],
         });
       }
     }
@@ -445,10 +456,13 @@
       document.getElementById('device-image-version').textContent = versions?.image_version || '未配置';
       document.getElementById('device-software-version').textContent = versions?.software_version || '未读取';
       softwareUpdate.hidden = event.data.softwareUpdate !== true;
-      softwareUpdate.disabled = event.data.busy === true;
+      rollbackBackup = event.data.rollbackBackup;
+      softwareRollback.hidden = softwareUpdate.hidden || !Object.hasOwn(event.data, 'rollbackBackup');
+      softwareRollback.title = rollbackBackup?.version || '没有可回退的版本';
+      setSoftwareUpdateBusy(event.data.busy === true);
       document.getElementById('device-imu-firmware-version').textContent = versions?.imu_firmware_version || '未读取';
     } else if (event.data?.type === 'studio-software-update-busy') {
-      softwareUpdate.disabled = event.data.busy === true;
+      setSoftwareUpdateBusy(event.data.busy === true);
     } else if (audioToggles.has(event.data?.type)) {
       audioToggles.get(event.data.type)(event.data);
     }
@@ -469,25 +483,5 @@
     button.setAttribute('aria-label', button.querySelector('span').textContent);
     button.title = button.querySelector('span').textContent;
     button.querySelector('use').setAttribute('href', camera ? '#icon-control' : '#icon-camera');
-  });
-  window.addEventListener('console-reveal-field', event => {
-    const field = event.detail;
-    for (const [attribute, panelAttribute] of groups) {
-      const panel = field.closest(`[${panelAttribute}]`);
-      if (panel) {
-        let value = panel.getAttribute(panelAttribute);
-        if (panelAttribute === 'data-console-panel' && value === 'vision') {
-          const source = field.closest('[data-vision-fields]')?.dataset.visionFields;
-          const current = body.dataset.consolePage;
-          value = source === 'object' ? 'person'
-            : source === 'color' && !colorPages.has(current) ? 'target'
-            : isVisionPage(current) ? current : 'target';
-        }
-        document.querySelector(`button[${attribute}="${value}"]`).click();
-      }
-    }
-    const operator = field.closest('[data-operator-reveal]');
-    if (operator) document.querySelector(`button[data-operator-tab="${operator.dataset.operatorReveal}"]`).click();
-    if (body.dataset.compactView === 'camera') { notify(); resetCompactView(); }
   });
 })();

@@ -1,5 +1,6 @@
 """Check and schedule a signed WonderDuck runtime release from Studio."""
 
+import hashlib
 import json
 import os
 import re
@@ -15,6 +16,7 @@ from app.system.service_control import _run
 
 UNIT = "wonderduck-software-update"
 STABLE_VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
+BACKUP_ID = re.compile(r"\.software-update-[A-Za-z0-9_]+")
 UPDATE_LOCK = threading.Lock()
 
 
@@ -61,12 +63,54 @@ def status(root):
     return {"active": running, "current": software_version(root), "job": job}
 
 
+def rollback_backup(root):
+    path = root / ".software-update-backup.json"
+    try:
+        if path.is_symlink():
+            return None
+        record = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(record, dict):
+            return None
+        backup_id, version = record.get("stage"), record.get("version")
+        if not isinstance(backup_id, str) or not BACKUP_ID.fullmatch(backup_id) or not isinstance(version, str) or not version:
+            return None
+        directory = root / backup_id
+        archive = directory / "previous.tar"
+        if directory.is_symlink() or archive.is_symlink() or not archive.is_file():
+            return None
+        marker = (root / ".runtime-release.json").read_bytes()
+        if hashlib.sha256(marker).hexdigest() != record.get("installed_marker_sha256"):
+            return None
+        return {"id": backup_id, "version": version}
+    except (OSError, ValueError):
+        return None
+
+
+def schedule(updater, socket_path, studio_port, args):
+    with UPDATE_LOCK:
+        if active():
+            raise RuntimeError("软件更新正在进行")
+        run_updater(updater + ["--preflight"], 10)
+        job_id = secrets.token_hex(8)
+        _run(["sudo", "-n", "/usr/bin/systemd-run", f"--unit={UNIT}", "--on-active=2s",
+              "--timer-property=RemainAfterElapse=no", "--collect", f"--uid={os.geteuid()}",
+              *updater, *args, "--job-id", job_id, "--studio-port", str(studio_port),
+              "--robot-socket", str(socket_path)],
+             "无法启动软件更新")
+    return {"accepted": True, "job_id": job_id}
+
+
 def handle(root, socket_path, command, studio_port):
     language = command.get("language")
     if language not in ("zh", "en"):
         raise ValueError("更新语言无效")
     source = "gitee" if language == "zh" else "github"
     updater = [sys.executable, str(root / "scripts" / "update.py"), "--source", source, "--lang", language]
+    if command.get("action") == "rollback":
+        backup = rollback_backup(root)
+        if not backup or command.get("backup_id") != backup["id"]:
+            raise ValueError("版本回退备份已变化，请重新确认")
+        return schedule(updater, socket_path, studio_port, ["--rollback", backup["id"]])
     current, installed_sha256 = software_build(root)
     current_order = release_order(current)
     if command.get("action") == "check":
@@ -77,7 +121,11 @@ def handle(root, socket_path, command, studio_port):
         latest_order = release_order(version)
         if latest_order < current_order or (latest_order == current_order and sha256 == installed_sha256):
             return {"current": current, "version": None}
-        return {"current": current, "version": version, "sha256": sha256}
+        result = {"current": current, "version": version, "sha256": sha256}
+        release_notes = latest.get("release_notes")
+        if latest_order > current_order and isinstance(release_notes, str) and release_notes.strip():
+            result["release_notes"] = release_notes.strip()
+        return result
     if command.get("action") != "install":
         raise ValueError("更新操作无效")
     version = command.get("version")
@@ -92,14 +140,4 @@ def handle(root, socket_path, command, studio_port):
     if requested_order == current_order and (sha256 is None or sha256 == installed_sha256):
         raise ValueError("请重新检查更新，确认可用的新构建")
     build_args = ["--expected-sha256", sha256] if sha256 is not None else []
-    with UPDATE_LOCK:
-        if active():
-            raise RuntimeError("软件更新正在进行")
-        run_updater(updater + ["--preflight"], 10)
-        job_id = secrets.token_hex(8)
-        _run(["sudo", "-n", "/usr/bin/systemd-run", f"--unit={UNIT}", "--on-active=2s",
-              "--timer-property=RemainAfterElapse=no", "--collect", f"--uid={os.geteuid()}",
-              *updater, "--version", version, *build_args, "--job-id", job_id, "--studio-port", str(studio_port),
-              "--robot-socket", str(socket_path)],
-             "无法启动软件更新")
-    return {"accepted": True, "job_id": job_id}
+    return schedule(updater, socket_path, studio_port, ["--version", version, *build_args])

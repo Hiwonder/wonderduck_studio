@@ -253,6 +253,7 @@ pub(super) async fn robotd_worker(
                                     if let Some(recorder) = &state.target_vision_record { recorder.set_following(false); }
                                     ServerMessage::CoordinatedTrackingResult {
                                         action: proto::MotionTrackingAction::Update, accepted: false, reason: result.reason,
+                                        awaiting_input: false,
                                     }
                                 };
                                 let _ = feedback.send((session, message));

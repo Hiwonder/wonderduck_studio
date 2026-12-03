@@ -17,7 +17,7 @@ from app.robot.parameter_batch import save_parameters
 from app.sensors.i2c_imu import I2cImuReader, compare_samples, resolve_transport_script
 from vendor.imu.imu_accel_calibration import SensorReader
 
-from app.robot.protocol import (BAUD_RATES, BY_ADDRESS, POSE_SPEED, ServoLayout, ServoOperationError, encode_register,
+from app.robot.protocol import (BAUD_RATES, BY_ADDRESS, ImuSampleTimeout, POSE_SPEED, ServoLayout, ServoOperationError, encode_register,
                       encode_target, integer, joint_id, motion_targets, packet, pose_targets, raw_to_degrees,
                       register_definition, scan_id, servo_faults, validate_hold_position)
 
@@ -66,7 +66,11 @@ class Hardware(ServoLayout):
         self.i2c_transport_script = Path(i2c_transport_script) if i2c_transport_script else resolve_transport_script(source)
         self.i2c_device_factory = i2c_device_factory
         self.i2c_reader = None
-        spec = importlib.util.spec_from_file_location("imu_live", Path(source) / "imu-live.py")
+        source_dir = Path(source)
+        imu_script = source_dir / "diagnostics/imu-live.py"
+        if not imu_script.is_file():
+            imu_script = source_dir / "imu-live.py"
+        spec = importlib.util.spec_from_file_location("imu_live", imu_script)
         self.live = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.live)
         sensor_spec = importlib.util.spec_from_file_location(
@@ -116,7 +120,7 @@ class Hardware(ServoLayout):
         termios.tcflush(self.fd, termios.TCIFLUSH)
         self.live.write_all(self.fd, request)
         parser = self.live.FrameParser()
-        blocks, errors, statuses = {}, {}, {}
+        blocks, errors, statuses, error_codes = {}, {}, {}, {}
         received_bytes = False
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -143,8 +147,10 @@ class Hardware(ServoLayout):
                 # ID 200 uses the MCU protocol, whose error handling stays separate.
                 if device_id == 200 and error:
                     errors[device_id] = f"设备状态 0x{error:02X}"
+                    error_codes[device_id] = "imu_status"
                 elif len(payload) != length:
                     errors[device_id] = f"回复长度 {len(payload)}，期望 {length}"
+                    error_codes[device_id] = "device_status" if error and not payload else "communication"
                 else:
                     blocks[device_id] = payload
             if len(statuses) == len(ids):
@@ -152,26 +158,31 @@ class Hardware(ServoLayout):
         for device_id in ids:
             if device_id not in blocks and device_id not in errors:
                 errors[device_id] = "读取超时"
+                error_codes[device_id] = (
+                    "communication" if received_bytes or parser.checksum_errors or parser.invalid_lengths else "timeout"
+                )
                 if parser.checksum_errors:
                     errors[device_id] += f"；总线校验错误 {parser.checksum_errors} 次"
                 if parser.invalid_lengths:
                     errors[device_id] += f"；总线无效帧长度 {parser.invalid_lengths} 次"
                 if received_bytes and not (parser.checksum_errors or parser.invalid_lengths):
                     errors[device_id] = "总线收到其他或不完整的回复"
-        return blocks, errors, statuses
+        return blocks, errors, statuses, error_codes
 
     def read(self, device_id, address, length, *, baud=None):
         self.select_baud(self.baud_codes.get(device_id, 0) if baud is None else baud)
-        blocks, errors, statuses = self.exchange(self.live.make_read(device_id, address, length), (device_id,), length)
-        if device_id in statuses or errors.get(device_id) not in (None, "读取超时"):
+        blocks, errors, statuses, error_codes = self.exchange(
+            self.live.make_read(device_id, address, length), (device_id,), length)
+        code = error_codes.get(device_id)
+        if device_id in statuses or code not in (None, "timeout"):
             self.servo_timeouts.discard(device_id)
         if device_id in errors:
             error = f"ID {device_id} · 地址 0x{address:02X} · {length} 字节：{errors[device_id]}"
             if device_id not in statuses:
-                if errors[device_id] == "读取超时":
+                if code == "timeout":
                     raise NoServoReply(error)
                 raise RegisterReadTimeout(error, corrupted=True)
-            if statuses[device_id] and errors[device_id] == f"回复长度 0，期望 {length}":
+            if code == "device_status":
                 raise ServoOperationError(error)
             raise RegisterReadTimeout(error, corrupted=True)
         return blocks[device_id]
@@ -195,17 +206,18 @@ class Hardware(ServoLayout):
                 return data
 
     def individual_read(self, ids, address, length):
-        blocks, errors, statuses, observed = {}, {}, {}, {}
+        blocks, errors, statuses, observed, error_codes = {}, {}, {}, {}, {}
         for device_id in ids:
             self.check_interrupted()
             self.select_baud(self.baud_codes.get(device_id, 0))
-            values, failures, replies = self.exchange(
+            values, failures, replies, codes = self.exchange(
                 self.live.make_read(device_id, address, length), (device_id,), length)
             observed[device_id] = time.monotonic()
             blocks.update(values)
             errors.update(failures)
             statuses.update(replies)
-        return blocks, errors, statuses, observed
+            error_codes.update(codes)
+        return blocks, errors, statuses, observed, error_codes
 
     def baud_groups(self, ids, maximum=251):
         groups = {}
@@ -268,7 +280,7 @@ class Hardware(ServoLayout):
         read_id200 = imu_source in ("id200", "compare")
         read_i2c = imu_source in ("i2c", "compare")
         ids = ((200,) if read_id200 else ()) + (tuple(self.ids) if include_servos else ())
-        blocks, errors, statuses, observed = self.individual_read(ids, 56, 12)
+        blocks, errors, statuses, observed, error_codes = self.individual_read(ids, 56, 12)
         for device_id in self.pending_offset_locks.keys() & blocks.keys():
             self.check_interrupted()
             try:
@@ -293,7 +305,7 @@ class Hardware(ServoLayout):
                 self.diagnostic = None
                 self.diagnostic_time = time.monotonic()
         if include_servos and now - self.torque_time >= 1:
-            torque, _, torque_statuses, _ = self.individual_read(self.ids, 40, 1)
+            torque, _, torque_statuses, _, _ = self.individual_read(self.ids, 40, 1)
             self.torque = {i: b[0] for i, b in torque.items()}
             for device_id, status in torque_statuses.items():
                 replies[device_id] = replies.get(device_id, 0) | status
@@ -337,9 +349,10 @@ class Hardware(ServoLayout):
         imu = i2c_imu if imu_source == "i2c" else id200_imu
         if include_servos:
             self.servo_timeouts = {device_id for device_id in self.ids
-                                   if device_id not in replies and errors.get(device_id) == "读取超时"}
+                                   if device_id not in replies and error_codes.get(device_id) == "timeout"}
             for device_id in previous_timeouts & self.servo_timeouts:
                 errors[device_id] = "未连接"
+                error_codes[device_id] = "not_connected"
         servos = []
         for joint in self.joints if include_servos else ():
             device_id = joint["id"]
@@ -349,7 +362,7 @@ class Hardware(ServoLayout):
                 status = (status or 0) | register_status
             item = dict(joint, online=device_id in replies, valid=False, status=status,
                         packet_status=statuses.get(device_id), register_status=register_status,
-                        faults=servo_faults(status or 0), error=errors.get(device_id),
+                        faults=servo_faults(status or 0), error=errors.get(device_id), error_code=error_codes.get(device_id),
                         torque=self.torque.get(device_id),
                         sampled_monotonic=observed.get(device_id) if device_id in blocks else None,
                         observed_monotonic=observed.get(device_id))
@@ -380,7 +393,7 @@ class Hardware(ServoLayout):
             try:
                 sample = self.raw_imu.read_raw()
             except TimeoutError as error:
-                raise RuntimeError("躯体 IMU 读取超时") from error
+                raise ImuSampleTimeout("躯体 IMU 读取超时") from error
             return dict(sample, timestamp_ms=int(time.time() * 1000), frame="sensor")
         if action == "set_imu_source":
             self.set_imu_source(command.get("source"))
@@ -438,7 +451,8 @@ class Hardware(ServoLayout):
                 self.write_verified(device_id, 42, position.to_bytes(2, "little"))
             self.write_verified(device_id, 40, bytes((int(on),)))
         elif action == "move_direct":
-            target = encode_target(device_id, command.get("degrees"), self.ids, self.full_servo_range)
+            target = encode_target(device_id, command.get("degrees"), self.ids, self.full_servo_range,
+                                   position_limits=getattr(self, "action_position_limits", None))
             speed = integer(command.get("speed", 0), 0, 3400, "速度")
             data = target.to_bytes(2, "little") + b"\x00\x00" + speed.to_bytes(2, "little")
             self.send_write(device_id, 42, data)

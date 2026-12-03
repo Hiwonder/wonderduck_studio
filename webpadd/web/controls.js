@@ -36,11 +36,12 @@ import { bindMotionInput } from './motion-input.js';
       const controlBusy = document.querySelector('#control-busy');
       const embeddedStudio = document.documentElement.dataset.studioEmbedded === 'true' && window.parent !== window;
       let studioActive = !embeddedStudio;
-      let driveControlReady = false;
+      let controlIpcConnected = false, driveControlReady = false;
       let restPhase = null, motionEnabled = null, motionHomed = null, powerSequence = 0;
       let powerPending = null, powerAcknowledged = false, powerRequestSequence = 0, powerTimer = null;
       let pendingFeatureStart = null;
       const skillLabels = { sit_toggle: "坐下 / 站起", ground_pick: "地面拾取", roulade: "翻滚", headstand: "倒立", kick_left: "左踢", kick_right: "右踢" };
+      const sitToggleLabel = document.querySelector('[data-action="sit_toggle"] .skill-name');
       let linearSpeed = 0.30;
       let turnSpeed = 1;
       const modeCopy = {
@@ -78,6 +79,9 @@ import { bindMotionInput } from './motion-input.js';
       };
       const actionButtons = [...document.querySelectorAll('[data-action]')];
       const skillButtons = [...document.querySelectorAll('.skill-actions [data-action]')];
+      const customModel = document.getElementById('control-model-select');
+      const customModelRun = document.getElementById('control-model-run');
+      let customModelRequest = null, customModelTimer = null;
       const skillActions = new Set(skillButtons.map(button => button.dataset.action));
       const pendingSkills = new Map();
       let activeSkill = null, skillStatusSequence = null, lastSkillTimeoutSequence = null;
@@ -134,6 +138,7 @@ import { bindMotionInput } from './motion-input.js';
       const batteryIndicator = document.querySelector("#battery-indicator");
       const lowVoltageAlert = document.querySelector("#low-voltage-alert");
       let lowVoltageWarning = false;
+      let lastLowVoltageAlertAt = -Infinity;
       const batteryFill = document.querySelector("#battery-fill");
       const motorStatus = document.querySelector("#motor-status");
       const cpuStatus = document.querySelector("#cpu-status");
@@ -158,6 +163,18 @@ import { bindMotionInput } from './motion-input.js';
       const turnInput = document.querySelector("#turn-input");
       const turnRange = document.querySelector("#turn-range");
       const mouthRange = document.querySelector('#mouth-control');
+      const wingFlapControls = document.querySelector('#wing-flap-controls');
+      const wingFlapButtons = wingFlapControls.querySelectorAll('[data-wing-flap]');
+      const wingFlapTiming = document.querySelector('#wing-flap-timing');
+      const wingFlapRanges = {
+        slow: wingFlapTiming.querySelector('[data-wing-duration="slow"]'),
+        fast: wingFlapTiming.querySelector('[data-wing-duration="fast"]'),
+      };
+      let wingFlapSupported = document.body.dataset.wingFlapEnabled === 'true';
+      wingFlapControls.hidden = !wingFlapSupported;
+      wingFlapTiming.hidden = !wingFlapSupported;
+      let wingFlap = 'off';
+      let wingMotionReady = false;
       let mouthCancelPending = false;
       let mouthPointer = null;
       const mouthKeys = new Set();
@@ -223,26 +240,7 @@ import { bindMotionInput } from './motion-input.js';
       const headPositionSetting = document.querySelector('#head-position-setting');
       const followStopArea = document.querySelector('#follow-stop-area');
       const followAreaDeadzone = document.querySelector('#follow-area-deadzone');
-      const personDefaults = {headPosition: 2100, area: 426667, areaDeadzone: 106667};
-      const targetHeadDefault = 2200;
-      const personAreaFields = [
-        {field: 'area', key: 'person-follow-stop-area', input: followStopArea, min: 1},
-        {field: 'areaDeadzone', key: 'person-follow-area-deadzone', input: followAreaDeadzone, min: 0},
-      ];
-      for (const {field, key, input, min} of personAreaFields) {
-        const saved = localStorage.getItem(`${key}-960p`);
-        const legacy = localStorage.getItem(key);
-        const valid = value => value !== null && Number.isSafeInteger(Number(value)) && Number(value) >= min;
-        let value = personDefaults[field];
-        if (valid(saved)) value = Number(saved);
-        else if (valid(legacy)) {
-          value = Math.min(Number.MAX_SAFE_INTEGER,
-            Math.round(Number(legacy) * (personAreaReferencePixels / (1280 * 720))));
-          localStorage.setItem(`${key}-960p`, String(value));
-        }
-        pages.person.limits[field] = value;
-        input.value = String(value);
-      }
+      let visionSettings = null;
       let headPositionState = 'idle', headPositionWanted = false, headCenterPending = false;
       let headPitchTimer = null;
       const currentHeadPositionScope = () => targetHeadOnly() ? 'target_tracking'
@@ -250,33 +248,19 @@ import { bindMotionInput } from './motion-input.js';
           : pickupPage() ? trackingScope : 'line';
       let headPositionScope = 'target';
       let targetHeadHome = null, headPositionTarget = null;
-      const headPositionKey = scope => `${scope}-follow-head-position`;
-      const defaultHeadPitch = scope => scope === 'target_tracking' ? targetHeadHome
-        : scope === 'person' ? personDefaults.headPosition : targetHeadDefault;
-      const savedHeadPitch = scope => {
-        const value = localStorage.getItem(headPositionKey(scope));
-        return value !== null && value.trim() !== '' && Number.isInteger(Number(value))
-          ? clampHeadPitch(Number(value)) : defaultHeadPitch(scope);
-      };
+      const headPositionKey = scope => `${scope}_pitch`;
+      const savedHeadPitch = scope => visionSettings?.[headPositionKey(scope)] ?? targetHeadHome;
       const showHeadPitch = pitch => {
         headPositionTarget = pitch;
         headPosition.value = pitch === null ? '' : String(pitch);
-        headPositionSlider.value = String(pitch ?? targetHeadDefault);
+        if (pitch !== null) headPositionSlider.value = String(pitch);
       };
       const applyHeadPositionScope = scope => showHeadPitch(savedHeadPitch(scope));
       const restoreHeadPosition = scope => {
-        localStorage.setItem(headPositionKey(scope), String(defaultHeadPitch(scope) ?? ''));
+        const key = headPositionKey(scope);
+        visionSettings[key] = settingsDefaults.vision[key];
         applyHeadPositionScope(scope);
       };
-      const legacyPersonPitch = localStorage.getItem(headPositionKey('person'));
-      if (['2200', '2150'].includes(legacyPersonPitch) && localStorage.getItem('person-id31-limits-version') === null) {
-        localStorage.setItem(headPositionKey('person'), String(personDefaults.headPosition));
-      }
-      localStorage.setItem('person-id31-limits-version', '1');
-      const legacyLinePitch = localStorage.getItem(headPositionKey('target'));
-      if (legacyLinePitch !== null && localStorage.getItem(headPositionKey('line')) === null) {
-        localStorage.setItem(headPositionKey('line'), legacyLinePitch);
-      }
       applyHeadPositionScope(headPositionScope);
       const trackingStop = document.querySelector('#tracking-stop');
       const coordinatedStatus = document.querySelector("#coordinated-status");
@@ -338,6 +322,12 @@ import { bindMotionInput } from './motion-input.js';
       let coordinatedSettingsReady = false, coordinatedLeaseReady = false, coordinatedDefaults = null;
       let phaseReady = false, phaseDefaults = null;
       let personCoordinatedDefaults = null, personPhaseDefaults = null;
+      let pickupAfterDefaults = null, pickupAfterPhaseDefaults = null;
+      const trackingDefaultsFor = scope => {
+        if (scope === 'person') return [personCoordinatedDefaults, personPhaseDefaults];
+        if (scope === 'pickup_after') return [pickupAfterDefaults, pickupAfterPhaseDefaults];
+        return [coordinatedDefaults, phaseDefaults];
+      };
       const trackingProfiles = {target: pages.pickup.before, pickup_after: pages.pickup.after, person: pages.person.profile};
       let trackingScope = 'target';
       const pickupStageButtons = [...document.querySelectorAll('[data-pickup-stage]')];
@@ -362,17 +352,17 @@ import { bindMotionInput } from './motion-input.js';
       let coordinatedOwner = null;
       const idleCoordinated = createRun();
       let coordinatedRun = selectedPage?.coordinatedRun ?? idleCoordinated;
-      const coordinatedHeadDeadzone = [0.1, 0.05];
+      const coordinatedHeadDeadzone = [0.05, 0.05];
       const coordinatedHeadTarget = [160, 90];
-      const coordinatedGains = [[0.5, 0.04, 0.01], [0.5, 0.04, 0.01]];
-      const coordinatedBodyGains = [0.2, 0.3, 1.0];
-      const finalBodyGains = [0.2, 0.3, 1.0];
-      let approachLinearLimit = null, finalLinearLimit = 0.1, finalLateralLimit = 0.1;
-      const coordinatedFinalPoint = [180, 150];
-      const coordinatedFinalTolerance = [10, 10];
+      const coordinatedGains = [[2.0, 0, 0.1], [2.8, 0.2, 0.5]];
+      const coordinatedBodyGains = [2.0, 0.2, 1.0];
+      const finalBodyGains = [1.0, 1.0, 1.0];
+      let approachLinearLimit = 0.3, finalLinearLimit = 0.06, finalLateralLimit = 0.07;
+      const coordinatedFinalPoint = [160, 150];
+      const coordinatedFinalTolerance = [15, 15];
       const coordinatedMouth = {
-        before: {enabled: false, open: 0, duration_s: 0.5},
-        after: {enabled: false, open: 0, duration_s: 0.5},
+        before: {enabled: true, open: 1, duration_s: 0.5},
+        after: {enabled: true, open: 1, duration_s: 0},
       };
       const imagePercent = (value, axis) => Math.max(0, Math.min(100, value / headImageSize[axis] * 100));
       const headToleranceInPixels = deadzone => [deadzone[1] * headImageSize[0], deadzone[0] * headImageSize[1]];
@@ -425,6 +415,17 @@ import { bindMotionInput } from './motion-input.js';
       let volumeBusy = false, volumeTimer = null, volumeRevision = 0;
       const sticksBlocked = () => !manualControlPage() || !controlLeaseReady || !driveControlReady || otherController || !session.open || pendingFeatureStart !== null || mazeRun.active || mazeRun.pending || vision.awaitingTarget
         || lineRun.active || lineRun.pending || coordinatedOwner !== null;
+      const wingFlapUnavailable = () => !wingFlapSupported || !state.active || !wingMotionReady
+        || document.body.dataset.consolePage !== 'control' || motionUnavailable() || sticksBlocked();
+      function renderWingFlap() {
+        wingFlapControls.hidden = !wingFlapSupported;
+        wingFlapTiming.hidden = !wingFlapSupported;
+        const disabled = wingFlapUnavailable();
+        for (const button of wingFlapButtons) {
+          button.disabled = disabled;
+          button.setAttribute('aria-pressed', String(wingFlap === button.dataset.wingFlap));
+        }
+      }
       const updateSticksAvailability = () => {
         const disabled = sticksBlocked();
         motion.setDisabled(disabled);
@@ -433,10 +434,17 @@ import { bindMotionInput } from './motion-input.js';
           resetMouthOpening();
           sendInput();
         }
+        if (wingFlap !== 'off' && wingFlapUnavailable()) {
+          wingFlap = 'off';
+          sendInput();
+        }
+        renderWingFlap();
         headCenterButton.disabled = headCenterUnavailable();
       };
       const zero = () => {
         resetMouthOpening();
+        wingFlap = 'off';
+        renderWingFlap();
         cancelPickMouth();
         headCenterPending = false;
         clearTimeout(headPitchTimer);
@@ -449,7 +457,7 @@ import { bindMotionInput } from './motion-input.js';
         notice.title = text;
         notice.classList.toggle("error", error);
       };
-      const motionUnavailable = () => powerPending !== null || restPhase !== 'idle'
+      const motionUnavailable = () => !controlIpcConnected || powerPending !== null || restPhase !== 'idle'
         || motionEnabled !== true || motionHomed !== true;
       const headCenterUnavailable = () => motionUnavailable() || sticksBlocked() || mode === 'body_pose';
       function clearPowerRequest() {
@@ -469,7 +477,7 @@ import { bindMotionInput } from './motion-input.js';
         motionBlockedDialog.showModal();
       };
       const renderMotionPower = () => {
-        const connected = session.open && restPhase !== null;
+        const connected = session.open && controlIpcConnected && restPhase !== null;
         let label = '等待状态', icon = '#icon-moon';
         if (powerPending === 'rest' || restPhase === 'resting') label = '休息中';
         else if (powerPending === 'start') label = '启动中';
@@ -489,11 +497,11 @@ import { bindMotionInput } from './motion-input.js';
       const updatePowerState = status => {
         const wasAvailable = !motionUnavailable();
         const previousPhase = restPhase, previousPending = powerPending;
-        restPhase = status.robotd_connected === true ? status.rest_phase || null : null;
-        motionEnabled = status.robotd_connected === true && typeof status.motion_enabled === 'boolean'
-          ? status.motion_enabled : null;
-        motionHomed = status.robotd_connected === true && typeof status.motion_homed === 'boolean'
-          ? status.motion_homed : null;
+        // These fields come from the independent robot.policies request. The
+        // robot.state subscription can time out while control is still working.
+        restPhase = status.rest_phase ?? null;
+        motionEnabled = status.motion_enabled ?? null;
+        motionHomed = status.motion_homed ?? null;
         powerSequence = Number.isSafeInteger(status.power_status_sequence) ? status.power_status_sequence : 0;
         if (powerPending && powerAcknowledged && powerSequence > powerRequestSequence) {
           if (powerPending === 'rest' && ['resting', 'rested', 'failed'].includes(restPhase)) clearPowerRequest();
@@ -516,17 +524,19 @@ import { bindMotionInput } from './motion-input.js';
         return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
       });
       const settingsChanged = (inputs, values, baseline) => invalidSettings(inputs) || serializeSettings(values) !== baseline;
+      const setSettingsNotice = (state, message = '') => {
+        settingsStatus.dataset.state = state;
+        setText(settingsStatus, message);
+      };
       const clearPendingSettingsStatus = () => {
-        if (settingsUnsaved()) return;
-        const message = window.WonderduckLanguage?.sourceText(settingsStatus) ?? settingsStatus.textContent;
-        if (message !== '参数已自动保存') settingsStatus.textContent = '';
+        if (!settingsUnsaved() && settingsStatus.dataset.state !== 'saved') setSettingsNotice('idle');
       };
       const markSettingsSaved = () => {
         if (!settingsUnsaved()) {
-          settingsStatus.textContent = '参数已自动保存';
+          setSettingsNotice('saved', '参数已自动保存');
           clearTimeout(settingsMessageTimer);
           settingsMessageTimer = setTimeout(() => {
-            if (settingsStatus.textContent === (window.WonderduckLanguage?.translate('参数已自动保存') || '参数已自动保存')) settingsStatus.textContent = '';
+            if (settingsStatus.dataset.state === 'saved') setSettingsNotice('idle');
           }, 3000);
         }
       };
@@ -596,7 +606,9 @@ import { bindMotionInput } from './motion-input.js';
       const renderArrivalSkills = () => {
         const label = name => Object.hasOwn(skillLabels, name) ? skillLabels[name] : name;
         const options = [new Option('无', '')];
-        for (const skill of availableSkills) options.push(new Option(label(skill), skill));
+        for (const skill of availableSkills) {
+          if (!skill.startsWith('custom_')) options.push(new Option(label(skill), skill));
+        }
         if (coordinatedArrivalSkill && !availableSkills.includes(coordinatedArrivalSkill)) {
           const unavailable = new Option(`${label(coordinatedArrivalSkill)}（不可用）`, coordinatedArrivalSkill);
           unavailable.disabled = true;
@@ -749,6 +761,19 @@ import { bindMotionInput } from './motion-input.js';
           setValidity(input.nextElementSibling, '');
         }
       };
+      const applyVisionSettings = saved => {
+        visionSettings = {...saved};
+        applyHeadPositionScope(headPositionScope);
+        pages.person.limits.area = visionSettings.person_stop_area;
+        pages.person.limits.areaDeadzone = visionSettings.person_area_deadzone;
+        followStopArea.value = String(pages.person.limits.area);
+        followAreaDeadzone.value = String(pages.person.limits.areaDeadzone);
+        setValidity(followStopArea, '');
+        setValidity(followAreaDeadzone, '');
+        window.dispatchEvent(new CustomEvent('person-settings-loaded', {detail: {
+          model: visionSettings.person_model, confidence: visionSettings.person_confidence,
+        }}));
+      };
       const applySettings = (saved, forceColor = false) => {
         if (!saved) return;
         applyingSettings = true;
@@ -756,6 +781,7 @@ import { bindMotionInput } from './motion-input.js';
         applyTurn(saved.turn_speed, false);
         applyMazeSettings(saved.maze);
         applyLineSettings(saved.tracking);
+        applyVisionSettings(saved.vision ?? settingsDefaults.vision);
         const threshold = document.querySelector('#color-threshold');
         threshold.value = String(saved.color_threshold);
         threshold.dispatchEvent(new Event('input'));
@@ -799,6 +825,7 @@ import { bindMotionInput } from './motion-input.js';
             deadzone: [...pages.line.deadzone],
             gains: pages.line.gains.map(axis => [...axis]),
           },
+          vision: {...visionSettings},
           color_threshold: Number(document.querySelector('#color-threshold').value),
           color_reference: colorReference,
           object_label: objectLabelPreference,
@@ -811,24 +838,26 @@ import { bindMotionInput } from './motion-input.js';
         if (!settingsLoaded || applyingSettings || settingsFailed || !settingsDirty || !settingsReady()) return;
         if (settingsSaving && !finalSave) return;
         if (obstaclePending || volumeBusy || desiredVolume !== null || volumeTimer !== null || restoreObstacle) return;
-        if (invalidSettings(settingsInputs)) { settingsStatus.textContent = '参数无效，未自动保存'; return; }
+        if (invalidSettings(settingsInputs)) { setSettingsNotice('error', '参数无效，未自动保存'); return; }
         const saved = collectSettings(), serialized = serializeSettings(saved);
         if (serialized === (pendingSettingsJson ?? savedSettingsJson)) {
           settingsDirty = false;
           clearPendingSettingsStatus();
           return;
         }
+        const visionBase = JSON.parse(pendingSettingsJson ?? savedSettingsJson)?.vision ?? settingsDefaults.vision;
+        const request = {type: 'save_settings', request_id: ++settingsRequest, settings: saved, vision_base: visionBase};
         if (settingsSaving) {
           settingsDirty = false;
-          session.send({type: 'save_settings', request_id: ++settingsRequest, settings: saved});
+          session.send(request);
           return;
         }
         settingsSaving = true; settingsDirty = false;
         pendingSettingsJson = serialized;
-        settingsPendingId = ++settingsRequest;
+        settingsPendingId = request.request_id;
         resetSettings.disabled = true;
-        settingsStatus.textContent = '正在自动保存…';
-        session.send({type: 'save_settings', request_id: settingsPendingId, settings: saved});
+        setSettingsNotice('saving', '正在自动保存…');
+        session.send(request);
       };
       const queueSettings = () => {
         if (!settingsLoaded || applyingSettings) return;
@@ -836,7 +865,7 @@ import { bindMotionInput } from './motion-input.js';
         settingsFailed = false;
         clearTimeout(settingsTimer); settingsTimer = null;
         if (!settingsDirty) { clearPendingSettingsStatus(); return; }
-        setText(settingsStatus, '参数已修改，等待保存…');
+        setSettingsNotice('pending', '参数已修改，等待保存…');
         settingsTimer = setTimeout(flushSettings, 250);
       };
       const flushHeadSettings = (finalSave = false) => {
@@ -844,7 +873,7 @@ import { bindMotionInput } from './motion-input.js';
         if (!settingsLoaded || applyingSettings || headSettingsFailed || !headSettingsDirty || !settingsReady()) return;
         if (headSettingsSaving && !finalSave) return;
         if (invalidSettings(headSettingsInputs)) {
-          settingsStatus.textContent = '参数无效，未自动保存'; return;
+          setSettingsNotice('error', '参数无效，未自动保存'); return;
         }
         const saved = collectHeadSettings(), serialized = serializeSettings(saved);
         if (serialized === (headPendingJson ?? headSavedJson)) {
@@ -861,7 +890,7 @@ import { bindMotionInput } from './motion-input.js';
         headSettingsSaving = true; headSettingsDirty = false;
         headPendingJson = serialized; headSettingsPendingId = requestId;
         resetSettings.disabled = true;
-        settingsStatus.textContent = '正在自动保存…';
+        setSettingsNotice('saving', '正在自动保存…');
         session.send({type: 'save_head_settings', request_id: requestId, settings: saved});
       };
       const queueHeadSettings = () => {
@@ -870,7 +899,7 @@ import { bindMotionInput } from './motion-input.js';
         headSettingsFailed = false;
         clearTimeout(headSettingsTimer); headSettingsTimer = null;
         if (!headSettingsDirty) { clearPendingSettingsStatus(); return; }
-        setText(settingsStatus, '参数已修改，等待保存…');
+        setSettingsNotice('pending', '参数已修改，等待保存…');
         headSettingsTimer = setTimeout(flushHeadSettings, 250);
       };
       const flushCoordinatedSettings = (finalSave = false, scope = trackingScope) => {
@@ -879,7 +908,7 @@ import { bindMotionInput } from './motion-input.js';
         if (!profile.coordinatedReady || applyingSettings || profile.coordinatedFailed || !profile.coordinatedDirty || !settingsReady()) return;
         if (profile.coordinatedSaving && !finalSave) return;
         if (scope === trackingScope && invalidSettings(coordinatedInputs)) {
-          settingsStatus.textContent = '参数无效，未自动保存'; return;
+          setSettingsNotice('error', '参数无效，未自动保存'); return;
         }
         const saved = profile.coordinated, serialized = serializeSettings(saved);
         if (serialized === (profile.coordinatedPendingJson ?? profile.coordinatedSavedJson)) {
@@ -896,7 +925,7 @@ import { bindMotionInput } from './motion-input.js';
         profile.coordinatedSaving = true; profile.coordinatedDirty = false;
         profile.coordinatedPendingJson = serialized; profile.coordinatedPendingId = requestId;
         resetSettings.disabled = true;
-        settingsStatus.textContent = '正在自动保存…';
+        setSettingsNotice('saving', '正在自动保存…');
         session.send({type: 'save_coordinated_settings', request_id: requestId, scope, settings: saved});
       };
       const queueCoordinatedSettings = () => {
@@ -908,7 +937,7 @@ import { bindMotionInput } from './motion-input.js';
         profile.coordinatedFailed = false;
         clearTimeout(profile.coordinatedTimer); profile.coordinatedTimer = null;
         if (!profile.coordinatedDirty) { clearPendingSettingsStatus(); return; }
-        setText(settingsStatus, '参数已修改，等待保存…');
+        setSettingsNotice('pending', '参数已修改，等待保存…');
         profile.coordinatedTimer = setTimeout(() => flushCoordinatedSettings(false, scope), 250);
       };
       const flushPhaseSettings = (finalSave = false, scope = trackingScope) => {
@@ -916,7 +945,7 @@ import { bindMotionInput } from './motion-input.js';
         clearTimeout(profile.phaseTimer); profile.phaseTimer = null;
         if (!profile.phaseReady || applyingSettings || profile.phaseFailed || !profile.phaseDirty || !settingsReady()) return;
         if (profile.phaseSaving && !finalSave) return;
-        if (scope === trackingScope && invalidSettings(phaseInputs)) { settingsStatus.textContent = '参数无效，未自动保存'; return; }
+        if (scope === trackingScope && invalidSettings(phaseInputs)) { setSettingsNotice('error', '参数无效，未自动保存'); return; }
         const saved = profile.phases, serialized = serializeSettings(saved);
         if (serialized === (profile.phasePendingJson ?? profile.phaseSavedJson)) {
           profile.phaseDirty = false;
@@ -930,7 +959,7 @@ import { bindMotionInput } from './motion-input.js';
         }
         profile.phaseSaving = true; profile.phaseDirty = false; profile.phasePendingJson = serialized; profile.phasePendingId = ++settingsRequest;
         resetSettings.disabled = true;
-        settingsStatus.textContent = '正在自动保存…';
+        setSettingsNotice('saving', '正在自动保存…');
         session.send({type: 'save_tracking_phases', request_id: profile.phasePendingId, scope, settings: saved});
       };
       const queuePhaseSettings = () => {
@@ -941,17 +970,12 @@ import { bindMotionInput } from './motion-input.js';
         profile.phaseFailed = false;
         clearTimeout(profile.phaseTimer); profile.phaseTimer = null;
         if (!profile.phaseDirty) { clearPendingSettingsStatus(); return; }
-        setText(settingsStatus, '参数已修改，等待保存…');
+        setSettingsNotice('pending', '参数已修改，等待保存…');
         profile.phaseTimer = setTimeout(() => flushPhaseSettings(false, scope), 250);
       };
       const restorePersonLimits = () => {
-        for (const {field, key, input} of personAreaFields) {
-          pages.person.limits[field] = personDefaults[field];
-          input.value = String(personDefaults[field]);
-          setValidity(input, '');
-          localStorage.setItem(`${key}-960p`, input.value);
-        }
-        window.dispatchEvent(new Event('person-confidence-reset'));
+        const {person_stop_area, person_area_deadzone, person_confidence, person_model} = settingsDefaults.vision;
+        applyVisionSettings({...visionSettings, person_stop_area, person_area_deadzone, person_confidence, person_model});
       };
       const canRestoreFeatureParameters = () => {
         const page = document.body.dataset.consolePage;
@@ -960,7 +984,8 @@ import { bindMotionInput } from './motion-input.js';
         if (!settingsLoaded || !settingsReady() || vision.awaitingTarget || lineRun.pending
           || otherTracking || mazeRun.active || mazeRun.pending) return false;
         if (page === 'target') return !!headSettingsDefaults && targetHeadHome !== null && !headSettingsSaving;
-        if (page === 'line' || page === 'maze') return !!settingsDefaults && !settingsSaving;
+        if (page === 'line') return !!settingsDefaults && !settingsSaving && targetHeadHome !== null;
+        if (page === 'maze') return !!settingsDefaults && !settingsSaving;
         if (page !== 'pickup' && page !== 'person') return false;
         const profile = trackingProfile();
         return coordinatedLeaseReady && !profile.coordinatedSaving && !profile.phaseSaving;
@@ -976,7 +1001,9 @@ import { bindMotionInput } from './motion-input.js';
         if (page === 'target') {
           restoreHeadPosition(headPositionScope);
           applyHeadSettings(headSettingsDefaults);
-          if (coordinatedRun.active) sendCoordinated('update', vision.target, headPositionTarget);
+          if (coordinatedRun.active) sendCoordinated('update', headPositionTarget);
+          queueSettings();
+          flushSettings();
           queueHeadSettings();
           flushHeadSettings();
         } else if (page === 'maze') {
@@ -993,8 +1020,11 @@ import { bindMotionInput } from './motion-input.js';
             flushSettings();
           } else {
             if (person) restorePersonLimits();
-            applyCoordinatedSettings(person ? personCoordinatedDefaults : coordinatedDefaults);
-            applyPhaseSettings(person ? personPhaseDefaults : phaseDefaults);
+            queueSettings();
+            flushSettings();
+            const [coordinated, phases] = trackingDefaultsFor(trackingScope);
+            applyCoordinatedSettings(coordinated);
+            applyPhaseSettings(phases);
             queueCoordinatedSettings();
             queuePhaseSettings();
             flushCoordinatedSettings();
@@ -1027,24 +1057,16 @@ import { bindMotionInput } from './motion-input.js';
         window.dispatchEvent(new Event('vision-recognition-stop'));
         applySettings(settingsDefaults, true);
         applyHeadSettings(headSettingsDefaults);
-        applyCoordinatedSettings(trackingScope === 'person' ? personCoordinatedDefaults : coordinatedDefaults);
-        applyPhaseSettings(trackingScope === 'person' ? personPhaseDefaults : phaseDefaults);
-        restoreHeadPosition(headPositionScope);
-        localStorage.removeItem(headPositionKey('target_tracking'));
+        const [coordinated, phases] = trackingDefaultsFor(trackingScope);
+        applyCoordinatedSettings(coordinated);
+        applyPhaseSettings(phases);
         headPositionWanted = false;
-        restorePersonLimits();
-        const followDefaults = {
-          'person-follow-head-position': personDefaults.headPosition,
-          'target-follow-head-position': targetHeadDefault,
-          'pickup_after-follow-head-position': targetHeadDefault,
-          'line-follow-head-position': targetHeadDefault,
-        };
-        for (const [key, value] of Object.entries(followDefaults)) localStorage.setItem(key, String(value));
         applySpeed(settingsDefaults.linear_speed);
         queueSettings(); queueHeadSettings();
         for (const [scope, profile] of Object.entries(trackingProfiles)) {
-          profile.coordinated = JSON.parse(JSON.stringify(scope === 'person' ? personCoordinatedDefaults : coordinatedDefaults));
-          profile.phases = JSON.parse(JSON.stringify(scope === 'person' ? personPhaseDefaults : phaseDefaults));
+          const [coordinated, phases] = trackingDefaultsFor(scope);
+          profile.coordinated = JSON.parse(JSON.stringify(coordinated));
+          profile.phases = JSON.parse(JSON.stringify(phases));
           profile.coordinatedDirty = profile.phaseDirty = true;
           profile.coordinatedFailed = profile.phaseFailed = false;
           flushCoordinatedSettings(false, scope);
@@ -1125,8 +1147,8 @@ import { bindMotionInput } from './motion-input.js';
         const pickupProfileReady = scope => trackingProfiles[scope].coordinatedReady && trackingProfiles[scope].phaseReady;
         const parametersReady = targetHeadOnly()
           ? settingsLoaded && !!headSettingsDefaults && headPositionTarget !== null
-          : lineFollowing() ? settingsLoaded && lineSpeedInput.validity.valid
-            : coordinatedLeaseReady;
+          : lineFollowing() ? settingsLoaded && lineSpeedInput.validity.valid && headPositionTarget !== null
+            : coordinatedLeaseReady && settingsLoaded && headPositionTarget !== null;
         const preparing = pendingFeatureStart?.page === selectedPage && isVisionPage();
         const startBlocked = !configured || !visionDirect[visionSource] || busy || pendingFeatureStart !== null
           || mazeRun.active || mazeRun.pending || !session.open;
@@ -1154,7 +1176,7 @@ import { bindMotionInput } from './motion-input.js';
         const headOnlyPhase = vision.robotPhase === 'approach' ? '头部追踪'
           : vision.robotPhase === 'waiting_target' ? '头部追踪 · 等待目标' : phases[vision.robotPhase];
         const phase = preparing ? (powerPending === 'start' ? '正在启动' : '等待机器人就绪')
-          : vision.awaitingTarget ? '等待识别画面'
+          : vision.awaitingTarget ? (vision.targetReady && !driveControlReady ? '等待机器人就绪' : '等待识别画面')
           : lineRun.active ? (vision.robotPhase === 'fallen' ? phases.fallen : pages.line.point ? '自主巡线' : '等待识别巡线')
           : coordinatedRun.active || (coordinatedRun.pending && !coordinatedRun.cancelled)
             ? ((targetHeadOnly() ? headOnlyPhase : phases[vision.robotPhase])
@@ -1182,13 +1204,16 @@ import { bindMotionInput } from './motion-input.js';
           initial_pitch: pitch,
         };
       };
-      const sendCoordinated = (action, target = null, newPitch = null) => {
+      const sendCoordinated = (action, newPitch = null) => {
         const trackingCamera = vision.frameReady ? camera : null;
         const areaScale = camera ? (camera.width * camera.height) / personAreaReferencePixels : 1;
         const personFollow = document.body.dataset.consolePage === 'person';
         const headOnly = targetHeadOnly();
         const startPitch = headPositionTarget;
-        if (action === 'start') vision.startPitch = startPitch ?? 1500;
+        if (action === 'start') {
+          vision.startPitch = startPitch ?? 1500;
+          sendInput();
+        }
         const pickup = pickupPage() && action !== 'stop' ? pickupParameters(pages.pickup.runScope ?? 'target') : null;
         const pickupAfter = pickup && pages.pickup.runScope === null ? {
           action: 'start', target: null, camera: null, stop_area_px: null, stop_area_deadzone_px: 0,
@@ -1220,7 +1245,7 @@ import { bindMotionInput } from './motion-input.js';
           ...(pickup ? {...pickup, initial_pitch: action === 'start' ? pickup.initial_pitch : null, pickup_after: pickupAfter} : {}),
         });
       };
-      const updateCoordinated = () => { if (coordinatedRun.active) sendCoordinated('update', vision.target); };
+      const updateCoordinated = () => { if (coordinatedRun.active) sendCoordinated('update'); };
       const bindPidTabs = (tabSelector, paneSelector, tabKey, paneKey, onSelect = () => {}) => {
         const tabs = [...document.querySelectorAll(tabSelector)];
         const select = tab => {
@@ -1586,16 +1611,17 @@ import { bindMotionInput } from './motion-input.js';
         }
       };
       const commitHeadPosition = pitch => {
-        if (!Number.isFinite(pitch)) {
+        if (!visionSettings || !settingsLoaded || !Number.isFinite(pitch)) {
           showHeadPitch(headPositionTarget);
           return;
         }
         showHeadPitch(clampHeadPitch(pitch));
-        localStorage.setItem(headPositionKey(headPositionScope), headPosition.value);
+        visionSettings[headPositionKey(headPositionScope)] = headPositionTarget;
+        queueSettings();
         if (lineFollowing() && (lineRun.active || lineRun.pending)) {
           if (lineRun.active) sendTracking('update', null, headPositionTarget);
         } else if ((targetHeadOnly() || selectedPage === pages.person) && (coordinatedRun.active || coordinatedRun.pending)) {
-          if (coordinatedRun.active) sendCoordinated('update', vision.target, headPositionTarget);
+          if (coordinatedRun.active) sendCoordinated('update', headPositionTarget);
         } else {
           headPositionWanted = true;
           if (headPositionState === 'active') sendHeadPosition('update');
@@ -1636,7 +1662,8 @@ import { bindMotionInput } from './motion-input.js';
           setNotice('停止面积需要填写大于零的整数', true);
         } else {
           pages.person.limits.area = followStopArea.valueAsNumber;
-          localStorage.setItem('person-follow-stop-area-960p', String(pages.person.limits.area));
+          visionSettings.person_stop_area = pages.person.limits.area;
+          queueSettings();
           updateCoordinated();
         }
         updateTrackingButton();
@@ -1654,16 +1681,18 @@ import { bindMotionInput } from './motion-input.js';
           setNotice('面积死区需要填写非负整数', true);
         } else {
           pages.person.limits.areaDeadzone = followAreaDeadzone.valueAsNumber;
-          localStorage.setItem('person-follow-area-deadzone-960p', String(pages.person.limits.areaDeadzone));
+          visionSettings.person_area_deadzone = pages.person.limits.areaDeadzone;
+          queueSettings();
           updateCoordinated();
         }
         updateTrackingButton();
       });
       const startSelectedTracking = () => {
         if (!studioActive || !state.active || !session.open || motionUnavailable()
+          || !controlLeaseReady || !driveControlReady || otherController
           || !vision.awaitingTarget || !vision.targetReady || !visionDirect[visionSource]
           || lineRun.pending || coordinatedOwner !== null
-          || (targetHeadOnly() && headPositionTarget === null)) return;
+          || ((targetHeadOnly() || lineFollowing()) && headPositionTarget === null)) return;
         if (headPositionState !== 'idle') {
           reconcileHeadPosition();
           return;
@@ -1849,6 +1878,11 @@ import { bindMotionInput } from './motion-input.js';
         visionDirect.object = false;
         resetVisionTracking();
       });
+      window.addEventListener('person-settings-change', event => {
+        if (!visionSettings || !settingsLoaded) return;
+        Object.assign(visionSettings, event.detail);
+        queueSettings();
+      });
       const selectVisionSource = selected => {
         if (selected === visionSource) return;
         document.querySelectorAll('[data-vision-fields]').forEach(field => { field.hidden = field.dataset.visionFields !== selected; });
@@ -1957,14 +1991,38 @@ import { bindMotionInput } from './motion-input.js';
           button.setAttribute('aria-busy', String(activeSkill === skill || pendingSkills.has(skill)));
         });
         document.querySelector('[data-action="stop"]').disabled = !connected;
+        customModelRun.disabled = !connected || !studioActive || selectedPage !== pages.control ||
+          motionUnavailable() || customModel.disabled || !customModel.value || !!activeSkill || customModelRequest !== null;
       };
+      customModel.addEventListener('change', () => updateActionAvailability(controlLeaseReady));
+      customModelRun.addEventListener('click', () => {
+        if (customModelRun.disabled) return;
+        const requestId = ++nextActionRequestId;
+        if (session.send({ type: 'action', name: 'custom_model', model_id: customModel.value, request_id: requestId })) {
+          customModelRequest = requestId;
+          updateActionAvailability(controlLeaseReady);
+          customModelTimer = setTimeout(() => {
+            clearCustomModelRequest();
+            updateActionAvailability(controlLeaseReady);
+            setNotice('未收到模型运行确认', true);
+          }, 5000);
+        }
+      });
+      function clearCustomModelRequest() {
+        clearTimeout(customModelTimer);
+        customModelTimer = customModelRequest = null;
+      }
       function clearPendingSkill(skill) {
         clearTimeout(pendingSkills.get(skill)?.timer);
         pendingSkills.delete(skill);
       }
       function clearSkillSession() {
         for (const skill of pendingSkills.keys()) clearPendingSkill(skill);
+        clearCustomModelRequest();
         activeSkill = skillStatusSequence = lastSkillTimeoutSequence = null;
+      }
+      function skillLabel(id) {
+        return skillLabels[id] || [...customModel.options].find(option => option.value === id)?.text || id;
       }
       function updateSkillStatus(status) {
         const sequence = status.power_status_sequence;
@@ -1973,9 +2031,12 @@ import { bindMotionInput } from './motion-input.js';
         const previous = skillStatusSequence;
         skillStatusSequence = sequence;
         const skill = typeof status.active_skill === 'string' ? status.active_skill : null;
+        if (skill !== 'sit_toggle' && status.policy !== 'rise' && typeof status.sitting === 'boolean') {
+          setText(sitToggleLabel, status.sitting ? '站起' : '坐下');
+        }
         if (skill !== activeSkill) {
           activeSkill = skill;
-          if (skill) setNotice(`正在执行动作：${skillLabels[skill] || skill}`);
+          if (skill) setNotice(`正在执行动作：${skillLabel(skill)}`);
         }
         for (const [name, pending] of pendingSkills) {
           if (pending.acknowledged) clearPendingSkill(name);
@@ -1985,7 +2046,7 @@ import { bindMotionInput } from './motion-input.js';
           if (previous !== null && event.sequence !== lastSkillTimeoutSequence) {
             clearPendingSkill(event.skill);
             if (pickMouthButton === event.skill) cancelPickMouth(true);
-            setNotice(`动作超时：${skillLabels[event.skill] || event.skill}`, true);
+            setNotice(`动作超时：${skillLabel(event.skill)}`, true);
           }
           lastSkillTimeoutSequence = event.sequence;
         }
@@ -1994,6 +2055,7 @@ import { bindMotionInput } from './motion-input.js';
       const setConnected = (connected, text) => {
         dot.classList.toggle("online", connected);
         dot.setAttribute("aria-label", connected ? "控制已就绪" : "控制未连接");
+        connection.dataset.state = connected ? 'connected' : 'disconnected';
         setText(connection, text === null ? '' : text || (connected ? '控制已连接' : '控制未连接'));
         updateActionAvailability(connected);
         renderMotionPower();
@@ -2011,6 +2073,7 @@ import { bindMotionInput } from './motion-input.js';
           targetHeadHome = null;
           if (headPositionScope === 'home') applyHeadPositionScope('home');
           robotConnected = false;
+          renderRobotConnection();
           renderControlStatus({});
           setStatusValue(motorStatus, '--');
           motorStatus.title = '';
@@ -2025,6 +2088,13 @@ import { bindMotionInput } from './motion-input.js';
       };
       const controlStatus = Object.fromEntries(['safety', 'service', 'health', 'motor', 'cpu', 'loop']
         .map(name => [name, document.querySelector(`#control-${name}`)]));
+      function renderRobotConnection() {
+        const delayed = controlIpcConnected && !robotConnected;
+        const tone = delayed ? 'warn' : controlIpcConnected ? 'good' : 'bad';
+        const unavailable = delayed ? '状态更新延迟' : '未连接';
+        setStatusValue(controlStatus.service, tone === 'good' ? '已连接' : unavailable, tone);
+        setStatusValue(robotdStatus, tone === 'good' ? '在线' : unavailable, tone);
+      }
       const cameraTof = document.querySelector('#camera-tof');
       const motorTemperature = (status, digits) => {
         if (status.robotd_connected !== true || !Number.isFinite(status.motor_temp_c)) return '--';
@@ -2055,7 +2125,6 @@ import { bindMotionInput } from './motion-input.js';
           : status.limp === true ? '卸力状态' : status.fallen === false ? '正常' : '--';
         setStatusValue(cameraTof, tofMessage(status));
         setStatusValue(controlStatus.safety, safety, safety === '正常' ? 'good' : safety === '--' ? '' : 'warn');
-        setStatusValue(controlStatus.service, connected ? '已连接' : '未连接', connected ? 'good' : 'bad');
         setStatusValue(controlStatus.health, health, health === '正常' ? 'good' : health === '等待数据' ? '' : health === '降级' ? 'warn' : 'bad');
         controlStatus.health.title = connected ? status.health_reason || '' : '';
         setStatusValue(controlStatus.motor, motorTemperature(status, 0));
@@ -2100,6 +2169,8 @@ import { bindMotionInput } from './motion-input.js';
           updateActionAvailability(session.open);
         }
         robotConnected = connected;
+        wingFlapSupported = status.wing_flap_enabled === true;
+        wingMotionReady = connected && status.fallen !== true && status.limp !== true;
         if (!connected) cancelFeatureStart();
         updatePowerState(status);
         updateSkillStatus(status);
@@ -2109,8 +2180,8 @@ import { bindMotionInput } from './motion-input.js';
           stopAllTracking(false);
           setNotice('机器人连接中断，视觉追踪已停止。', true);
         }
-        setStatusValue(robotdStatus, connected ? "在线" : "未连接", connected ? "good" : "bad");
-        setText(robotdSummary, connected ? "" : (status.connection_error || "等待机器人服务。"));
+        renderRobotConnection();
+        setText(robotdSummary, connected ? '' : controlIpcConnected ? '状态更新延迟' : '等待机器人服务。');
 
         if (typeof status.healthy === "boolean") {
           setStatusValue(healthStatus, status.healthy ? "正常" : "异常", status.healthy ? "good" : "bad");
@@ -2129,7 +2200,11 @@ import { bindMotionInput } from './motion-input.js';
         const batteryDescription = batteryVolts === null ? batteryLabel : `${batteryLabel}，${batteryVolts.toFixed(2)} V`;
         if (typeof status.low_voltage?.warning_active === 'boolean') {
           const warning = status.low_voltage.warning_active;
-          if (!embeddedStudio && warning && !lowVoltageWarning) lowVoltageAlert.showModal();
+          const now = performance.now();
+          if (!embeddedStudio && warning && !lowVoltageAlert.open && now - lastLowVoltageAlertAt >= 30_000) {
+            lowVoltageAlert.showModal();
+            lastLowVoltageAlertAt = now;
+          }
           if (!warning && lowVoltageAlert.open) lowVoltageAlert.close();
           lowVoltageWarning = warning;
         }
@@ -2167,7 +2242,10 @@ import { bindMotionInput } from './motion-input.js';
           headPositionWanted = false;
           reconcileHeadPosition();
         }
+        const requestedWingFlap = wingFlapSupported ? (wingFlapUnavailable() ? 'off' : wingFlap) : undefined;
+        const wingDuration = document.documentElement.dataset.debugMode === 'on' ? wingFlapRanges[requestedWingFlap]?.valueAsNumber : undefined;
         if (session.send({ type: "input", seq: ++sequence, ...state, head_stick,
+          wing_flap: requestedWingFlap, wing_flap_duration_ms: wingDuration,
           mouth_auto: pickMouthOpened || undefined, mouth_cancel: mouthCancelPending || undefined,
           mouth_held: mouthPointer !== null || mouthKeys.size > 0 })) {
           mouthCancelPending = false;
@@ -2279,7 +2357,7 @@ import { bindMotionInput } from './motion-input.js';
         if (shutdownConfirm.returnValue === 'confirm') sendAction('shutdown');
       });
       const blockedMotionTarget = target => target instanceof Element && (
-        target.closest('.pad, .skill-actions [data-action], #pickup-sequence-start, #control-action-run, #head-position')
+        target.closest('.pad, .skill-actions [data-action], #pickup-sequence-start, #control-action-run, #control-model-run, #head-position')
         || (pickupPage() && target.closest('#tracking-start')));
       for (const type of ['pointerdown', 'click']) document.addEventListener(type, event => {
         if (!motionUnavailable() || !blockedMotionTarget(event.target)) return;
@@ -2302,11 +2380,27 @@ import { bindMotionInput } from './motion-input.js';
         }
       };
       const applyTurn = (rawValue, send = true) => {
-        const value = Math.max(0, Math.min(1, Number(rawValue)));
+        const value = Math.max(0, Math.min(Number(turnInput.max), Number(rawValue)));
         if (!Number.isFinite(value)) return;
         turnSpeed = value; turnInput.value = value.toFixed(1); turnRange.value = value;
         if (send) applySpeed(linearSpeed);
       };
+      let debugSpeedRequested = false;
+      const syncDebugSpeed = () => {
+        if (!session.open) return;
+        const enabled = studioActive && !document.hidden && document.body.dataset.consolePage === 'control'
+          && document.documentElement.dataset.debugMode === 'on';
+        if (enabled || debugSpeedRequested) {
+          session.send({ type: 'set_speed_debug', enabled });
+        }
+        debugSpeedRequested = enabled;
+      };
+      new MutationObserver(syncDebugSpeed).observe(document.documentElement, {
+        attributes: true, attributeFilter: ['data-debug-mode'],
+      });
+      document.addEventListener('visibilitychange', syncDebugSpeed);
+      window.addEventListener('console-page-changed', syncDebugSpeed);
+      setInterval(syncDebugSpeed, 1000);
       const applyObstacle = (settings) => {
         if (!settings) return;
         if (tofEnabled) confirmedObstacle = settings;
@@ -2341,7 +2435,8 @@ import { bindMotionInput } from './motion-input.js';
       };
       const updateControls = (controls) => {
         const wasReady = driveControlReady;
-        driveControlReady = controls.human_connected === true && controls.armed === true;
+        controlIpcConnected = controls.human_connected === true;
+        driveControlReady = controlIpcConnected && controls.armed === true;
         const owner = Object.hasOwn(controls, 'control_owner') ? controls.control_owner : controls.human_owner;
         const previouslyOwned = ownsControl;
         const previouslyBlocked = otherController;
@@ -2353,6 +2448,8 @@ import { bindMotionInput } from './motion-input.js';
           keys.clear();
           zero();
         }
+        renderRobotConnection();
+        renderMotionPower();
         if (previouslyOwned && !ownsControl) {
           const running = lineRun.active || coordinatedRun.active || mazeRun.active;
           headPositionWanted = false;
@@ -2372,6 +2469,12 @@ import { bindMotionInput } from './motion-input.js';
         setText(controlBusy, otherController ? controller || '其他设备正在控制' : '');
         controlBusy.hidden = !otherController;
         const previousLinearSpeed = linearSpeed, previousTurnSpeed = turnSpeed;
+        if (Number.isFinite(controls.linear_speed_max)) {
+          speedRange.max = speedInput.max = String(controls.linear_speed_max);
+        }
+        if (Number.isFinite(controls.turn_speed_max)) {
+          turnRange.max = turnInput.max = String(controls.turn_speed_max);
+        }
         applySpeed(controls.linear_speed, false); applyTurn(controls.turn_speed, false);
         if (mazeRun.active && (linearSpeed !== previousLinearSpeed || turnSpeed !== previousTurnSpeed)) sendMaze('update');
         if (tofEnabled && !obstaclePending) {
@@ -2384,6 +2487,7 @@ import { bindMotionInput } from './motion-input.js';
         updateSettingsState();
         restoreSharedSettings();
         reconcileHeadPosition();
+        if (driveControlReady && !otherController && (!wasReady || previouslyBlocked)) startSelectedTracking();
       };
       const updateMode = (nextMode, announce = true) => {
         const next = modeCopy[nextMode] ? nextMode : "drive";
@@ -2418,6 +2522,7 @@ import { bindMotionInput } from './motion-input.js';
           setText(controlBusy, '');
           zero();
           setConnected(true, "");
+          syncDebugSpeed();
           window.__visionControlToken = message.vision_token || null;
           window.dispatchEvent(new Event('vision-control-token'));
           targetHeadHome = headPitchInRange(message.head_home_pitch_raw) ? message.head_home_pitch_raw : null;
@@ -2436,6 +2541,10 @@ import { bindMotionInput } from './motion-input.js';
             ? message.person_coordinated_defaults : coordinatedDefaults;
           personPhaseDefaults = validPhaseSettings(message.person_tracking_phase_defaults)
             ? message.person_tracking_phase_defaults : phaseDefaults;
+          pickupAfterDefaults = validCoordinatedSettings(message.pickup_after_defaults)
+            ? message.pickup_after_defaults : coordinatedDefaults;
+          pickupAfterPhaseDefaults = validPhaseSettings(message.pickup_after_phase_defaults)
+            ? message.pickup_after_phase_defaults : phaseDefaults;
           const receivedProfiles = {
             target: [message.coordinated_settings, message.tracking_phases],
             pickup_after: [message.pickup_after_settings, message.pickup_after_phases],
@@ -2466,6 +2575,7 @@ import { bindMotionInput } from './motion-input.js';
           }
           const saved = message.settings;
           if (saved) saved.tracking.line_target_x ??= 160;
+          if (saved) saved.vision ??= settingsDefaults.vision;
           applySettings(draft || saved || settingsDefaults);
           applyHeadSettings(headDraft || message.head_settings);
           applyTrackingProfile(document.body.dataset.consolePage === 'person' ? 'person' : trackingScope);
@@ -2477,7 +2587,7 @@ import { bindMotionInput } from './motion-input.js';
           if (deletedSelectedColor) window.dispatchEvent(new Event('color-reference-clear'));
           if (draft) queueSettings();
           if (headDraft) queueHeadSettings();
-          if (!draft && !headDraft && !hadTrackingDraft && !deletedSelectedColor) settingsStatus.textContent = '';
+          if (!draft && !headDraft && !hadTrackingDraft && !deletedSelectedColor) setSettingsNotice('idle');
           updateSettingsState();
           updateMazeButton();
           reconcileHeadPosition();
@@ -2519,7 +2629,7 @@ import { bindMotionInput } from './motion-input.js';
             markSettingsSaved();
           } else {
             profile.phaseDirty = true; profile.phaseFailed = true;
-            settingsStatus.textContent = `自动保存失败：${message.reason}`;
+            setSettingsNotice('error', `自动保存失败：${message.reason}`);
             updateSettingsState();
           }
         } else if (message.type === 'settings_result'
@@ -2535,7 +2645,7 @@ import { bindMotionInput } from './motion-input.js';
             markSettingsSaved();
           } else {
             profile.coordinatedDirty = true; profile.coordinatedFailed = true;
-            settingsStatus.textContent = `自动保存失败：${message.reason}`;
+            setSettingsNotice('error', `自动保存失败：${message.reason}`);
             updateSettingsState();
           }
         } else if (message.type === 'settings_result' && message.request_id === headSettingsPendingId) {
@@ -2549,7 +2659,7 @@ import { bindMotionInput } from './motion-input.js';
             markSettingsSaved();
           } else {
             headSettingsDirty = true; headSettingsFailed = true;
-            settingsStatus.textContent = `自动保存失败：${message.reason}`;
+            setSettingsNotice('error', `自动保存失败：${message.reason}`);
             updateSettingsState();
           }
         } else if (message.type === 'settings_result' && message.request_id === settingsPendingId) {
@@ -2563,7 +2673,7 @@ import { bindMotionInput } from './motion-input.js';
             markSettingsSaved();
           } else {
             settingsDirty = true; settingsFailed = true;
-            settingsStatus.textContent = `自动保存失败：${message.reason}`;
+            setSettingsNotice('error', `自动保存失败：${message.reason}`);
             updateSettingsState();
           }
         } else if (message.type === "controls") {
@@ -2618,11 +2728,27 @@ import { bindMotionInput } from './motion-input.js';
           const owner = coordinatedOwner;
           const current = owner === coordinatedRun && !owner.cancelled && studioActive;
           if (message.action === 'start' && owner?.pending) {
+            if (current && !message.accepted && message.awaiting_input && owner.startRetries < 2) {
+              owner.startRetries += 1;
+              setTimeout(() => {
+                if (coordinatedOwner !== owner || !owner.pending) return;
+                if (owner.cancelled || !studioActive || !state.active || !session.open
+                    || otherController || motionUnavailable()) {
+                  owner.accept(false);
+                  owner.clearTimer();
+                  coordinatedOwner = null;
+                  updateMazeButton();
+                  return;
+                }
+                sendCoordinated('start');
+              }, 80);
+              return;
+            }
             const mustStop = owner.accept(message.accepted, current);
             if (owner.active) {
               const changedPitch = (targetHeadOnly() || selectedPage === pages.person)
                 && vision.startPitch !== headPositionTarget;
-              sendCoordinated('update', vision.target, changedPitch ? headPositionTarget : null);
+              sendCoordinated('update', changedPitch ? headPositionTarget : null);
             } else {
               owner.clearTimer();
               coordinatedOwner = null;
@@ -2659,6 +2785,13 @@ import { bindMotionInput } from './motion-input.js';
           obstacleEnabled.disabled = obstacleDistance.disabled = obstacleDelay.disabled = false;
           updateSettingsState();
         } else if (message.type === "action_result") {
+          if (message.name === 'custom_model') {
+            if (message.request_id !== customModelRequest) return;
+            clearCustomModelRequest();
+            updateActionAvailability(controlLeaseReady);
+            if (!message.accepted) setNotice(message.reason || '机器人拒绝请求', true);
+            return;
+          }
           const pendingSkill = pendingSkills.get(message.name);
           if (skillActions.has(message.name) && message.request_id !== undefined) {
             if (pendingSkill?.id !== message.request_id) return;
@@ -2711,6 +2844,7 @@ import { bindMotionInput } from './motion-input.js';
             return;
           }
           if (message.request_id !== undefined) {
+            if (message.request_id === customModelRequest) clearCustomModelRequest();
             for (const [name, pending] of pendingSkills) {
               if (pending.id === message.request_id) clearPendingSkill(name);
             }
@@ -2738,7 +2872,7 @@ import { bindMotionInput } from './motion-input.js';
         clearSkillSession();
         window.__visionControlToken = null;
         window.dispatchEvent(new Event('vision-control-token'));
-        driveControlReady = false;
+        controlIpcConnected = driveControlReady = false;
         clearPowerRequest();
         restPhase = motionEnabled = motionHomed = null;
         cancelFeatureStart();
@@ -2750,7 +2884,7 @@ import { bindMotionInput } from './motion-input.js';
         colorPresetsLoaded = false;
         updateColorPresetControls();
         if (settingsUnsaved()) {
-          settingsStatus.textContent = '连接中断，参数将在重连后自动保存';
+          setSettingsNotice('error', '连接中断，参数将在重连后自动保存');
         }
         if (settingsSaving) settingsDirty = true;
         settingsSaving = false;
@@ -2801,6 +2935,22 @@ import { bindMotionInput } from './motion-input.js';
           sendAction(action);
         });
       });
+      for (const button of wingFlapButtons) {
+        button.addEventListener('click', () => {
+          if (wingFlapUnavailable()) return;
+          const mode = button.dataset.wingFlap;
+          wingFlap = wingFlap === mode ? 'off' : mode;
+          renderWingFlap();
+          sendInput();
+        });
+      }
+      for (const [mode, range] of Object.entries(wingFlapRanges)) {
+        const output = wingFlapTiming.querySelector(`[data-wing-time="${mode}"]`);
+        range.addEventListener('input', () => {
+          output.value = `${range.value} ms`;
+          if (wingFlap === mode) sendInput();
+        });
+      }
       mouthRange.addEventListener('input', () => {
         if (!state.active || mouthRange.disabled) {
           mouthRange.value = state.left_trigger;

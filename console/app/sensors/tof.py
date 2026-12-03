@@ -34,12 +34,14 @@ def error_status(error, phase):
         return 'permission_error'
     if isinstance(error, FileNotFoundError) and phase == 'bus':
         return 'bus_unavailable'
+    # Adafruit's I2CDevice probe raises a plain ValueError for an absent sensor.
     if isinstance(error, ValueError) and str(error) == 'No I2C device at address: 0x29':
         return 'not_detected'
     if isinstance(error, OSError):
         if phase == 'sensor' and error.errno in (errno.ENODEV, errno.ENXIO, errno.EREMOTEIO):
             return 'not_detected'
         return 'communication_error'
+    # The VL53L0X driver raises a plain RuntimeError for both timeout and other errors.
     if isinstance(error, RuntimeError) and str(error) == 'Timeout waiting for VL53L0X!':
         return 'timeout'
     return 'error'

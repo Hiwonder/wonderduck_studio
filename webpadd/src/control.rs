@@ -20,6 +20,8 @@ pub(super) struct Input {
     pub mouth_auto: bool,
     pub mouth_cancel: bool,
     pub mouth_held: Option<bool>,
+    pub wing_flap: proto::WingFlapMode,
+    pub wing_flap_duration_ms: Option<u16>,
     pub buttons: u16,
 }
 
@@ -37,6 +39,7 @@ impl Input {
     }
     pub fn neutral(self) -> bool {
         self.buttons == 0
+            && self.wing_flap == proto::WingFlapMode::Off
             && self.left_trigger < 0.05
             && self.right_trigger < 0.05
             && self.head_stick.is_none_or(|axes| axes == [0.0; 2])
@@ -119,6 +122,10 @@ pub(super) enum BrowserMessage {
         mouth_cancel: bool,
         #[serde(default)]
         mouth_held: Option<bool>,
+        #[serde(default)]
+        wing_flap: proto::WingFlapMode,
+        #[serde(default)]
+        wing_flap_duration_ms: Option<u16>,
         buttons: Vec<Button>,
         active: bool,
     },
@@ -126,9 +133,12 @@ pub(super) enum BrowserMessage {
         linear_speed: f64,
         turn_speed: f64,
     },
+    SetSpeedDebug { enabled: bool },
     SaveSettings {
         request_id: u64,
         settings: settings::Settings,
+        #[serde(default)]
+        vision_base: Option<settings::VisionSettings>,
     },
     SaveHeadSettings {
         request_id: u64,
@@ -237,6 +247,7 @@ pub(super) enum BrowserMessage {
     Action {
         name: Action,
         request_id: Option<u64>,
+        model_id: Option<String>,
     },
 }
 
@@ -272,6 +283,7 @@ pub(super) enum Action {
     SitOnLoss,
     Stop,
     Relax,
+    CustomModel,
 }
 impl Action {
     pub fn mode(self) -> Option<MotionMode> {
@@ -412,6 +424,8 @@ pub(super) struct ControlsView {
     pub mode: MotionMode,
     pub linear_speed: f64,
     pub turn_speed: f64,
+    pub linear_speed_max: f64,
+    pub turn_speed_max: f64,
     pub armed: bool,
     pub start_seconds: f64,
     pub select_seconds: f64,
@@ -453,6 +467,21 @@ pub(super) struct ControlPeer {
     mode: MotionMode,
     reported_ready: bool,
     mouth: MouthGesture,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ControlClaimError {
+    AwaitingInput,
+    Rejected(String),
+}
+
+impl From<ControlClaimError> for String {
+    fn from(error: ControlClaimError) -> Self {
+        match error {
+            ControlClaimError::AwaitingInput => "请等待连接并松开所有控制后重新操作".into(),
+            ControlClaimError::Rejected(reason) => reason,
+        }
+    }
 }
 
 impl ControlPeer {
@@ -518,12 +547,15 @@ pub(super) struct ControlState {
     pub mode: MotionMode,
     pub linear_speed: f64,
     pub turn_speed: f64,
+    pub linear_speed_max: f64,
+    pub lateral_speed_max: f64,
+    pub turn_speed_max: f64,
     pub drive: PadDriveParams,
     pub up: bool,
     pub active: bool,
     pub armed: bool,
     pub connected: bool,
-    pub roller: bool,
+    pub wing_flap_supported: bool,
     pub obstacle: Option<proto::ObstacleParams>,
     pub human_owner: Option<proto::HumanControlSource>,
     pub human_held: bool,
@@ -565,12 +597,15 @@ impl Default for ControlState {
             mode: MotionMode::Drive,
             linear_speed: MAX_LINEAR,
             turn_speed: MAX_ANGULAR,
+            linear_speed_max: MAX_LINEAR,
+            lateral_speed_max: MAX_LATERAL,
+            turn_speed_max: MAX_ANGULAR,
             drive: PadDriveParams::default(),
             up: false,
             active: true,
             armed: false,
             connected: false,
-            roller: false,
+            wing_flap_supported: false,
             obstacle: None,
             human_owner: None,
             human_held: false,
@@ -601,6 +636,14 @@ impl Default for ControlState {
     }
 }
 impl ControlState {
+    pub fn update_manual_speed(&mut self, status: proto::ManualSpeedResult) {
+        self.linear_speed_max = status.linear_max;
+        self.lateral_speed_max = status.lateral_max;
+        self.turn_speed_max = status.turn_max;
+        self.linear_speed = status.limits.map_or(self.linear_speed.min(status.linear_max), |limits| limits.linear);
+        self.turn_speed = status.limits.map_or(self.turn_speed.min(status.turn_max), |limits| limits.turn);
+    }
+
     pub fn set_mouth_sound(&mut self, sound: String) {
         self.mouth_sound = sound;
     }
@@ -652,6 +695,8 @@ impl ControlState {
             mode: session.and_then(|id| self.peers.get(&id)).map_or(self.mode, |peer| peer.mode),
             linear_speed: self.linear_speed,
             turn_speed: self.turn_speed,
+            linear_speed_max: self.linear_speed_max,
+            turn_speed_max: self.turn_speed_max,
             armed: if local_owner { self.armed } else { self.connected && ready },
             start_seconds: (self.start.seconds(now) * 10.0).floor() / 10.0,
             select_seconds: (self.select.seconds(now) * 10.0).floor() / 10.0,
@@ -674,19 +719,19 @@ impl ControlState {
         }
     }
 
-    pub fn claim(&mut self, session: u64, now: Instant) -> Result<bool, &'static str> {
+    pub fn claim(&mut self, session: u64, now: Instant) -> Result<bool, ControlClaimError> {
         if self.owner.is_some_and(|owner| owner != session) || self.owner_closing || self.stops_pending != 0 {
-            return Err("控制权已被其他设备占用");
+            return Err(ControlClaimError::Rejected("控制权已被其他设备占用".into()));
         }
         let ready = self.peers.get(&session).is_some_and(|peer| peer.ready(now));
         if !self.connected || !ready || (self.owner == Some(session) && (!self.armed || !self.fresh(now))) {
-            return Err("请等待连接并松开所有控制后重新操作");
+            return Err(ControlClaimError::AwaitingInput);
         }
         if self.human_held {
             return Ok(false);
         }
         if self.human_acquiring {
-            return Err("控制权请求尚未完成");
+            return Err(ControlClaimError::Rejected("控制权请求尚未完成".into()));
         }
         if self.owner.is_none() {
             self.owner = Some(session);
@@ -809,7 +854,7 @@ impl ControlState {
             && status.motion_enabled == Some(true) && status.motion_homed == Some(true)
             && status.limp != Some(true) && status.fallen != Some(true)
             && status.rest_phase == Some(proto::RestPhase::Idle)
-            && matches!(status.policy.as_deref(), Some("walk" | "stand"))
+            && matches!(status.policy.as_deref(), Some("walk" | "stand" | "velstand"))
             && self.mode != MotionMode::BodyPose && self.maze.is_none()
             && !self.head_tracking_started && !self.coordinated_tracking_started
             && let Some(axes) = self.input.head_stick
@@ -874,6 +919,12 @@ impl ControlState {
         }
         let fresh = connected && self.fresh(now);
         if !fresh {
+            if connected && self.active && self.armed && self.human_held && !self.input.neutral()
+                && let Some(last_input) = self.last_input
+            {
+                tracing::warn!(session = ?self.owner, age_ms = now.saturating_duration_since(last_input).as_millis(),
+                    "browser motion input expired");
+            }
             if self.had_input && self.head_position.is_none() {
                 let lost = *self.lost_at.get_or_insert(now);
                 if !self.sit_queued && now.saturating_duration_since(lost) >= Duration::from_secs(1)
@@ -962,6 +1013,32 @@ fn fresh_head_position(status: &BrowserStatus, now: Instant) -> Option<[u16; 2]>
 #[cfg(test)]
 mod ownership_tests {
     use super::*;
+
+    #[test]
+    fn stale_wing_input_sends_off() {
+        let now = Instant::now();
+        let input = Input {
+            wing_flap: proto::WingFlapMode::Fast,
+            wing_flap_duration_ms: Some(240),
+            ..Input::default()
+        };
+        assert!(!input.neutral());
+        let control = ControlState {
+            owner: Some(1),
+            last_input: Some(now),
+            human_held: true,
+            armed: true,
+            wing_flap_supported: true,
+            input,
+            ..ControlState::default()
+        };
+        for (time, mode, duration_ms) in [(now, proto::WingFlapMode::Fast, Some(240)),
+            (now + INPUT_TTL + CONTROL_PERIOD, proto::WingFlapMode::Off, None)] {
+            assert!(control_frame(&control, time).into_iter().any(|call| {
+                matches!(call, proto::Call::RobotWingFlap(p) if p.mode == mode && p.duration_ms == duration_ms)
+            }));
+        }
+    }
 
     #[test]
     fn mouth_open_and_first_sound_are_forwarded_together_when_the_lease_is_granted() {
@@ -1231,14 +1308,7 @@ pub(super) fn control_frame(control: &ControlState, now: Instant) -> Vec<proto::
     };
     let drive = &control.drive;
     let walk = |forward: f64, sideways: f64, yaw: f64| {
-        if control.roller {
-            return proto::Call::RobotMove(proto::MoveParams {
-                vx: forward * if forward >= 0.0 { 0.6 } else { 0.5 },
-                vy: 0.0,
-                vyaw: -yaw * 0.3,
-            });
-        }
-        let lateral_speed = control.linear_speed.min(MAX_LATERAL);
+        let lateral_speed = control.linear_speed.min(control.lateral_speed_max);
         proto::Call::RobotMove(proto::MoveParams {
             vx: PadDriveParams::scale(
                 forward,
@@ -1314,5 +1384,11 @@ pub(super) fn control_frame(control: &ControlState, now: Instant) -> Vec<proto::
             && control.owner.and_then(|id| control.peers.get(&id))
                 .is_some_and(|peer| peer.fresh(now) && peer.mouth.repeating(now)),
     }));
+    if control.wing_flap_supported {
+        calls.push(proto::Call::RobotWingFlap(proto::WingFlapParams {
+            mode: input.wing_flap,
+            duration_ms: input.wing_flap_duration_ms.filter(|_| input.wing_flap != proto::WingFlapMode::Off),
+        }));
+    }
     calls
 }

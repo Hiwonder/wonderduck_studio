@@ -1,17 +1,26 @@
 //! Robot status subscriptions and health updates.
 
 use super::*;
+use tokio::time::{Instant as TokioInstant, sleep_until};
+
+// The subscription requests 10 Hz. Allow ten missed periods before reconnecting.
+const STATE_FRAME_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub(super) async fn policy_status_worker(socket: PathBuf, status_tx: watch::Sender<BrowserStatus>) {
     loop {
         if let Err(error) = run_policy_status_stream(&socket, &status_tx).await {
-            tracing::debug!(%error, "could not refresh rest and policy state");
+            if status_tx.borrow().motion_enabled.is_some() {
+                tracing::warn!(%error, "motion status unavailable");
+            } else {
+                tracing::debug!(%error, "could not refresh rest and policy state");
+            }
         }
         status_tx.send_modify(|status| {
             status.rest_phase = None;
             status.motion_enabled = None;
             status.motion_homed = None;
             status.active_skill = None;
+            status.sitting = None;
             status.last_skill_timeout = None;
         });
         tokio::time::sleep(CONNECT_RETRY).await;
@@ -34,6 +43,7 @@ async fn run_policy_status_stream(socket: &Path, status_tx: &watch::Sender<Brows
             status.motion_enabled = policies.motion_enabled;
             status.motion_homed = policies.homed;
             status.active_skill = policies.active_skill;
+            status.sitting = policies.sitting;
             status.last_skill_timeout = policies.last_skill_timeout;
             status.power_status_sequence = status.power_status_sequence.wrapping_add(1);
         });
@@ -47,10 +57,20 @@ pub(super) async fn status_stream_worker(socket: PathBuf, status_tx: watch::Send
             Ok(()) => "robotd status stream stopped".to_owned(),
             Err(error) => error,
         };
+        if status_tx.borrow().robotd_connected {
+            tracing::warn!(%reason, "robot telemetry interrupted");
+        }
         status_tx.send_modify(|status| {
             status.robotd_connected = false;
             status.connection_error = Some(reason);
             status.skills.clear();
+            status.policy_unavailable = None;
+            status.policy = None;
+            status.imu_gyro = None;
+            status.imu_quat = None;
+            status.current_velocity = None;
+            status.fallen = None;
+            status.limp = None;
             status.loop_hz = None;
             status.loop_missed = None;
             status.bus_read_timeouts = None;
@@ -178,15 +198,6 @@ pub(super) async fn run_status_stream(
     let (read, mut write) = stream.into_split();
     let mut reader = BufReader::new(read);
 
-    let generation = status_tx.borrow().mode_generation;
-    let mode: proto::ModeResult =
-        send_request(&mut reader, &mut write, 10_001, &proto::Call::RobotMode).await?;
-    status_tx.send_modify(|status| {
-        if status.mode_generation == generation {
-            status.last_robot_mode = Some(mode.mode);
-            status.mode_generation += 1;
-        }
-    });
     let subscription: proto::SubscribeResult = send_request(
         &mut reader,
         &mut write,
@@ -203,19 +214,19 @@ pub(super) async fn run_status_stream(
 
     let skills = subscription_skills(&subscription);
     status_tx.send_modify(|status| {
-        status.robotd_connected = true;
-        status.connection_error = None;
         status.policy_unavailable = subscription.unavailable;
         status.skills = skills;
     });
 
     let mut line = String::new();
+    let mut deadline = TokioInstant::now() + STATE_FRAME_TIMEOUT;
     loop {
         line.clear();
-        let bytes = reader
-            .read_line(&mut line)
-            .await
-            .map_err(|error| format!("could not read robot state: {error}"))?;
+        let bytes = tokio::select! {
+            biased;
+            _ = sleep_until(deadline) => return Err("robotd state stream timed out".to_owned()),
+            result = reader.read_line(&mut line) => result.map_err(|error| format!("could not read robot state: {error}"))?,
+        };
         if bytes == 0 {
             return Err("robotd closed the status stream".to_owned());
         }
@@ -225,7 +236,12 @@ pub(super) async fn run_status_stream(
         let Some(state) = request.as_state() else {
             continue;
         };
-        status_tx.send_modify(|status| update_status_from_state(status, &state));
+        deadline = TokioInstant::now() + STATE_FRAME_TIMEOUT;
+        status_tx.send_modify(|status| {
+            status.robotd_connected = true;
+            status.connection_error = None;
+            update_status_from_state(status, &state);
+        });
     }
 }
 
@@ -270,7 +286,7 @@ pub(super) async fn health_worker(socket: PathBuf, status_tx: watch::Sender<Brow
                 }
                 status_tx.send_modify(|status| {
                     update_status_from_health(status, &health);
-                    update_status_mode(status, mode.ok().map(|value| value.mode));
+                    status.robot_mode = mode.ok().map(|value| value.mode);
                 });
             }
             Err(error) => {
@@ -297,6 +313,7 @@ async fn read_health(socket: &Path) -> Result<(proto::HealthResult, Result<proto
 }
 
 pub(super) fn update_status_from_health(status: &mut BrowserStatus, health: &proto::HealthResult) {
+    status.wing_flap_enabled = health.wing_flap_enabled;
     status.healthy = Some(health.healthy);
     status.health_degraded = Some(health.degraded);
     status.health_reason = health.reason.clone();
@@ -313,15 +330,8 @@ pub(super) fn update_status_from_health(status: &mut BrowserStatus, health: &pro
     status.bus_read_timeouts = health.bus.read_timeouts;
 }
 
-pub(super) fn update_status_mode(status: &mut BrowserStatus, mode: Option<String>) {
-    status.robot_mode = mode.clone();
-    if let Some(mode) = mode {
-        status.last_robot_mode = Some(mode);
-        status.mode_generation += 1;
-    }
-}
-
 pub(super) fn clear_status_health(status: &mut BrowserStatus) {
+    status.wing_flap_enabled = false;
     status.healthy = None;
     status.health_degraded = None;
     status.health_reason = None;
@@ -334,4 +344,78 @@ pub(super) fn clear_status_health(status: &mut BrowserStatus) {
     status.health_loop_hz = None;
     status.health_loop_missed = None;
     status.bus_read_timeouts = None;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::UnixListener;
+
+    async fn accept_subscription(listener: &UnixListener) -> OwnedWriteHalf {
+        let (stream, _) = timeout(Duration::from_secs(3), listener.accept()).await.unwrap().unwrap();
+        let (read, mut write) = stream.into_split();
+        let mut request = String::new();
+        BufReader::new(read).read_line(&mut request).await.unwrap();
+        let request: serde_json::Value = serde_json::from_str(&request).unwrap();
+        assert_eq!(request["method"], proto::method::ROBOT_SUBSCRIBE);
+        let reply = serde_json::json!({
+            "jsonrpc": "2.0", "id": request["id"], "result": {"accepted": true, "skills": ["walk"]},
+        });
+        write.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+        write
+    }
+
+    #[tokio::test]
+    async fn only_state_frames_keep_a_subscription_ready_and_reconnect_restores_it() {
+        let path = std::env::temp_dir().join(format!("wd-state-stream-{}.sock", std::process::id()));
+        let listener = UnixListener::bind(&path).unwrap();
+        let (tx, mut rx) = watch::channel(BrowserStatus {
+            rest_phase: Some(proto::RestPhase::Idle),
+            motion_enabled: Some(true),
+            motion_homed: Some(true),
+            ..Default::default()
+        });
+        let worker = tokio::spawn(status_stream_worker(path.clone(), tx));
+        let mut write = accept_subscription(&listener).await;
+        let state = serde_json::json!({"jsonrpc":"2.0","method":"robot.state","params":{
+            "t":1.0, "move":{"requested":[0,0,0], "applied":[0,0,0]}, "head":[0,0,0,0],
+            "policy":"walk", "safety":{"fallen":false,"limp":false}, "loop":{"hz":50,"missed":0},
+            "imu":{"gyro":[0,0,0], "quat":[1,0,0,0]},
+            "joints":[], "targets":[]
+        }});
+        let frame = format!("{state}\n");
+        {
+            let ack = timeout(Duration::from_secs(2), rx.wait_for(|s| !s.skills.is_empty())).await.unwrap().unwrap();
+            assert!(!ack.robotd_connected);
+        }
+        write.write_all(frame.as_bytes()).await.unwrap();
+        timeout(Duration::from_secs(2), rx.wait_for(|status| status.robotd_connected))
+            .await.unwrap().unwrap();
+        let noise = tokio::spawn(async move {
+            while write.write_all(b"{}\n").await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        });
+        {
+            let stale = timeout(Duration::from_secs(2), rx.wait_for(|s| !s.robotd_connected)).await.unwrap().unwrap();
+            assert!(stale.connection_error.as_deref().unwrap().contains("timed out"));
+            assert!(stale.imu_gyro.is_none() && stale.imu_quat.is_none() && stale.policy.is_none());
+            assert_eq!(stale.rest_phase, Some(proto::RestPhase::Idle));
+            assert_eq!(stale.motion_enabled, Some(true));
+            assert_eq!(stale.motion_homed, Some(true));
+        }
+        noise.abort();
+        let mut write = accept_subscription(&listener).await;
+        write.write_all(frame.as_bytes()).await.unwrap();
+        timeout(Duration::from_secs(2), rx.wait_for(|s| s.robotd_connected && s.policy.as_deref() == Some("walk")))
+            .await.unwrap().unwrap();
+        drop(write);
+        let disconnected = timeout(Duration::from_secs(2), rx.wait_for(|status| !status.robotd_connected))
+            .await.unwrap().unwrap();
+        assert!(disconnected.policy.is_none() && disconnected.current_velocity.is_none());
+        assert!(disconnected.imu_gyro.is_none() && disconnected.imu_quat.is_none());
+        assert!(disconnected.fallen.is_none() && disconnected.limp.is_none());
+        worker.abort();
+        std::fs::remove_file(path).unwrap();
+    }
 }

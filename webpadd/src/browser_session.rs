@@ -148,7 +148,7 @@ pub(super) async fn serve(
                         left_y,
                         right_x,
                         right_y, head_stick, left_trigger, right_trigger, mouth_auto, mouth_cancel, mouth_held,
-                        buttons, active,
+                        wing_flap, wing_flap_duration_ms, buttons, active,
                     } => {
                         if leaving { continue; }
                         let input = Input {
@@ -156,6 +156,8 @@ pub(super) async fn serve(
                             left_y,
                             right_x,
                             right_y, head_stick, left_trigger, right_trigger, mouth_auto, mouth_cancel, mouth_held,
+                            wing_flap: if state.status.borrow().wing_flap_enabled { wing_flap } else { proto::WingFlapMode::Off },
+                            wing_flap_duration_ms,
                             buttons: buttons.into_iter().fold(0, |bits, button| bits | button.bit()),
                         };
                         if !input.valid() {
@@ -198,7 +200,7 @@ pub(super) async fn serve(
                             input_acquire = Some(tokio::spawn(async move { acquire_human(session, &state).await }));
                         }
                     }
-                        BrowserMessage::Action { name: Action::Stop, request_id } => {
+                        BrowserMessage::Action { name: Action::Stop, request_id, .. } => {
                             // Stop uses an independent IPC path and cannot wait behind a start.
                             if stop.try_send(request_id).is_err()
                                 && output.try_send(BrowserReply {
@@ -259,6 +261,7 @@ pub(super) async fn serve(
             peer.require_neutral();
         }
         if control.owner == Some(session) {
+            tracing::info!(session, "browser control session ended");
             control.owner_closing = true;
             control.active = false;
             control.last_input = None;
@@ -372,7 +375,7 @@ async fn run_stop(
                 None => break,
             }
         };
-        let message = dispatch_action(session, Action::Stop, &state).await;
+        let message = dispatch_action(session, Action::Stop, None, &state).await;
         if output
             .send(BrowserReply {
                 message,
@@ -391,7 +394,8 @@ fn settings_save(message: BrowserMessage) -> Result<(u64, SettingsSave), Browser
         BrowserMessage::SaveSettings {
             request_id,
             settings,
-        } => Ok((request_id, SettingsSave::Page(request_id, settings))),
+            vision_base,
+        } => Ok((request_id, SettingsSave::Page(request_id, settings, vision_base))),
         BrowserMessage::SaveHeadSettings {
             request_id,
             settings,
@@ -434,8 +438,8 @@ async fn save_settings(
 ) {
     while let Some(requested) = save_rx.recv().await {
         let reply = match requested {
-            SettingsSave::Page(request_id, requested) => {
-                dispatch_save_settings(request_id, requested, &save_state).await
+            SettingsSave::Page(request_id, requested, vision_base) => {
+                dispatch_save_settings(request_id, requested, vision_base, &save_state).await
             }
             SettingsSave::Head(request_id, requested) => {
                 dispatch_save_head_settings(request_id, requested, &save_state).await
@@ -513,9 +517,9 @@ async fn handle_command(
                 leave_studio_workspace(session, request_id, return_tracking_head_home, state).await;
             output.send(BrowserReply::new(reply)).await?;
         }
-        BrowserMessage::Action { name, request_id } => {
+        BrowserMessage::Action { name, request_id, model_id } => {
             let message = if received.elapsed() <= INPUT_TTL {
-                dispatch_action(session, name, state).await
+                dispatch_action(session, name, model_id.as_deref(), state).await
             } else {
                 ServerMessage::ActionResult {
                     name,
@@ -535,6 +539,10 @@ async fn handle_command(
             turn_speed,
         } => {
             let reply = dispatch_speed(session, linear_speed, turn_speed, &state).await;
+            output.send(BrowserReply::new(reply)).await?;
+        }
+        BrowserMessage::SetSpeedDebug { enabled } => {
+            let reply = dispatch_speed_debug(session, enabled, &state).await;
             output.send(BrowserReply::new(reply)).await?;
         }
         BrowserMessage::SaveSettings { .. }
@@ -737,7 +745,7 @@ mod tests {
                 Some(52),
             ),
         ] {
-            let BrowserMessage::Action { name, request_id } =
+            let BrowserMessage::Action { name, request_id, .. } =
                 serde_json::from_str(request).unwrap()
             else {
                 panic!("expected an action");

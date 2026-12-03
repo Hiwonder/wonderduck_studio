@@ -18,7 +18,8 @@ from app.robot.workspace_rest import ensure_rest
 SERVO_WORKSPACES = frozenset(("action", "debug"))
 MAINTENANCE_WORKSPACES = SERVO_WORKSPACES | {"calibration"}
 AUTOMATIC_WORKSPACES = frozenset(("target", "pickup", "line", "person", "maze"))
-WORKSPACES = MAINTENANCE_WORKSPACES | AUTOMATIC_WORKSPACES | frozenset(("status", "control", "system", "network", "models"))
+WORKSPACES = (MAINTENANCE_WORKSPACES | AUTOMATIC_WORKSPACES
+              | frozenset(("status", "control", "system", "network", "models", "feedback")))
 MANUAL_DISABLED_WORKSPACES = MAINTENANCE_WORKSPACES | frozenset(("status",))
 REST_WORKSPACES = MAINTENANCE_WORKSPACES | frozenset(("status",))
 OBSERVATION_WORKSPACES = REST_WORKSPACES
@@ -26,6 +27,11 @@ CLIENT_TIMEOUT = 30
 UNCONFIRMED_RELEASE_WARNING = "卸力未确认，运动控制不可用；设备状态为只读"
 REST_INVALIDATING_ACTIONS = frozenset(("move", "move_direct", "write_register", "offset_direct",
                                        "center_all", "home_all", "run_targets"))
+
+
+class ActionCancelled(RuntimeError):
+    def __init__(self):
+        super().__init__("动作请求已取消")
 
 
 class MaintenanceLease:
@@ -87,16 +93,12 @@ class StudioController:
     full_servo_range = False
 
     def __init__(self, path, hz, controller_factory, lease_factory=MaintenanceLease, demo=False,
-                 status_hardware_factory=None, *, tof_enabled=True):
+                 *, tof_enabled=True):
         self.path, self.hz = str(path), hz
         self.controller_factory, self.lease_factory = controller_factory, lease_factory
         self.demo = demo
         self.observer = RobotdController(path, hz, include_details=True, tof_enabled=tof_enabled)
         self.status_viewers = {}
-        self.status_hardware_factory = status_hardware_factory
-        self.status_lease = None
-        self.status_error = None
-        self.status_retry_at = 0.0
         self.client_workspaces = {}
         self.manual_page_guard = ManualPageGuard(path)
         self.manual_guard_error = None
@@ -109,6 +111,7 @@ class StudioController:
         self.owner = None
         self.workspace = None
         self.controller = None
+        self._action_position_limits = {}
         self.lease = None
         self.partial_maintenance = False
         self.partial_unavailable_ids = set()
@@ -127,7 +130,22 @@ class StudioController:
 
     @property
     def joints(self):
-        return self.controller.joints if self.controller else self.observer.joints
+        joints = self.controller.joints if self.controller else self.observer.joints
+        return self._action_joints(joints)
+
+    def action_position_limits(self, health):
+        reported = health.get("action_position_limits", {})
+        limits = {int(device_id): tuple(bounds) for device_id, bounds in reported.items()}
+        if set(IDS).issubset(limits):
+            self._action_position_limits = limits
+        return self._action_position_limits
+
+    def _action_joints(self, joints):
+        if self.workspace != "action":
+            return joints
+        limits = self._action_position_limits
+        return [dict(joint, encoder_limits=limits[joint["id"]])
+                if joint["id"] in limits else joint for joint in joints]
 
     @property
     def imu_source(self):
@@ -401,6 +419,15 @@ class StudioController:
         try:
             # Do not hold the Studio lock while the robot is sitting: state
             # snapshots and unrelated status requests must remain responsive.
+            if workspace == "status" and self._status_startup_blocked():
+                with self.lock:
+                    self.rest_transition_client = None
+                    if self.rest_transition_departing:
+                        return self.switch(client, "system")
+                    result = self.switch(client, workspace)
+                    if result.get("ready"):
+                        result["warning"] = "控制循环等待设备启动检查，设备状态仅可查看。"
+                    return result
             fallback = False
             try:
                 if retry_unconfirmed:
@@ -491,6 +518,13 @@ class StudioController:
                     self._set_status_viewer(client, True)
             raise
 
+    def _status_startup_blocked(self):
+        try:
+            health = self.observer.query((("robot.health", {}),), timeout=.5)["robot.health"]
+        except (OSError, KeyError, TypeError, ValueError):
+            return False
+        return health.get("degraded") is True and (health.get("control_loop") or {}).get("ticks") == 0
+
     def _switch_partial_servo_workspace(self, client, workspace):
         controller = self._require(client, SERVO_WORKSPACES)
         missing = set(self.partial_unavailable_ids)
@@ -538,6 +572,13 @@ class StudioController:
                 self._discard_lease("robotd 维护会话已断开")
             if self.owner not in (None, client):
                 raise PermissionError("另一浏览器正在使用维护工作区")
+            if workspace == "action" and not self._action_position_limits:
+                try:
+                    health = self.observer.query((("robot.health", {}),), timeout=.5)["robot.health"]
+                except (OSError, ValueError, KeyError) as error:
+                    raise RuntimeError("暂时无法读取控制器动作限位，请重试") from error
+                if not self.action_position_limits(health):
+                    raise RuntimeError("控制器未提供动作限位")
             if self.owner == client and self.workspace == workspace and self.controller:
                 # A close which timed out may have already stopped accepting work.
                 # Finish closing it before the user retries the same workspace.
@@ -578,6 +619,8 @@ class StudioController:
             self.last_seen = time.monotonic()
             try:
                 self.controller = self.controller_factory(workspace)
+                if workspace == "action":
+                    self.controller.set_action_position_limits(self._action_position_limits)
                 # A lease can be reused across maintenance workspaces. Keep its
                 # partial-release semantics on every replacement controller.
                 self.controller.partial_maintenance = self.partial_maintenance
@@ -717,7 +760,7 @@ class StudioController:
             key = (client, run_id)
             if key in self.library_cancelled:
                 self.library_cancelled.remove(key)
-                raise RuntimeError("动作请求已取消")
+                raise ActionCancelled()
             if self.owner is not None or self.lease is not None:
                 raise RuntimeError("维护工作区正在使用，请先结束当前操作")
             self.library_owner = client
@@ -743,7 +786,7 @@ class StudioController:
             raise
         with self.lock:
             if self.controller is not controller or self.library_id != run_id or not self.library_active:
-                raise RuntimeError("动作请求已取消")
+                raise ActionCancelled()
             self.library_result = result
             return dict(result, active=True)
 
@@ -969,6 +1012,8 @@ class StudioController:
                         state["sampled_monotonic"] = time.monotonic() - age / 1000
             else:
                 state = self.controller.snapshot(client) if self.controller else observed
+            if self.controller is not None and self.workspace == "action":
+                state["joints"] = self._action_joints(state["joints"])
             state.update(robot=observed.get("robot", {}), tof=observed.get("tof"),
                          workspace=self.workspace, maintenance_owner=self.owner == client,
                          maintenance_active=self.owner is not None, maintenance_error=self.error)
@@ -984,12 +1029,10 @@ class StudioController:
                     try:
                         self._set_status_viewer(client, False)
                     except (OSError, RuntimeError, TimeoutError, ValueError) as error:
-                        self.status_error = str(error)
                         logging.error("设备状态采集停止失败：%s", error)
                 try:
                     self._sync_status()
                 except (OSError, RuntimeError, TimeoutError, ValueError) as error:
-                    self.status_error = str(error)
                     logging.error("设备状态串口交接失败：%s", error)
                 self.client_workspaces = {client: entry for client, entry in self.client_workspaces.items()
                                           if client == self.rest_transition_client or now - entry[1] <= CLIENT_TIMEOUT}

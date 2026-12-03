@@ -19,6 +19,7 @@ import time
 
 ACTIVE_PATH = Path("/etc/robot/imu-accel.json")
 FACES = ("+X", "-X", "+Y", "-Y", "+Z", "-Z")
+CALIBRATION_EVENT_PREFIX = "@imu-calibration "
 CONFIG = struct.Struct("<HHI6f")
 RAW = struct.Struct("<BBBBII9f")
 LIMITS = {
@@ -47,6 +48,20 @@ class FaceValidationError(ValueError):
 
 def vector_text(vector):
     return "[" + ", ".join(f"{value:+.4f}" for value in vector) + "]"
+
+
+def console_event(**state):
+    if os.environ.get("CONSOLE_IMU_SAMPLES") == "1":
+        print(CALIBRATION_EVENT_PREFIX + json.dumps(state, ensure_ascii=False), flush=True)
+
+
+def wait_for_confirmation(prompt):
+    if os.environ.get("CONSOLE_IMU_SAMPLES") == "1":
+        print(prompt, flush=True)
+        console_event(waiting=True, message="支撑卸力并固定，点击继续")
+        input()
+    else:
+        input(prompt)
 
 
 def norm(vector):
@@ -233,8 +248,9 @@ def require_stationary(stats):
                 continue
             if field != "drift" and min(vector) < 0:
                 raise ValueError("标准差和峰值不得为负数。")
-            if max(map(abs, vector)) > LIMITS[prefix + "_" + field + "_" + unit]:
-                raise ValueError(f"静止检查失败：{prefix}_{field}={vector_text(vector)}。")
+            limit = LIMITS[f"{prefix}_{field}_{unit}"]
+            if max(map(abs, vector)) > limit:
+                raise ValueError(f"静止检查失败：{prefix}_{field}={vector_text(vector)} {unit}，限值={limit:.4f} {unit}。")
     # Gyro bias is allowed while measuring acceleration. Check within-window
     # motion here; physical support is essential (constant yaw is ambiguous).
     if norm(stats["gyro_mean"]) > 0.5:
@@ -300,7 +316,9 @@ def print_face_feedback(report, attempt, face):
             bias, scale = fit(report["measurement"])
         except ValueError as error:
             attempt["face_check"] = {"status": "fit_failed", "error": str(error)}
-            print(f"{face} 即时检查：六面拟合未通过：{error}；数据已保留。", flush=True)
+            feedback = f"{face} 即时检查：六面拟合未通过：{error}；数据已保留。"
+            print(feedback, flush=True)
+            console_event(face_check=feedback, face_check_status="fit_failed")
             return
     residuals, failures, drift = inspect_face(
         face, report["measurement"][face], report["verification"][face], bias, scale)
@@ -309,15 +327,16 @@ def print_face_feedback(report, attempt, face):
                              "residual_g": residuals, "window_drift_g": drift,
                              "failures": [message for _, message in failures]}
     if failures:
-        print(f"{face} 即时检查未通过：" + "；".join(message for _, message in failures)
-              + "；数据已保留，可在校准页面选择该面重采。", flush=True)
+        feedback = (f"{face} 即时检查未通过：" + "；".join(message for _, message in failures)
+                    + "；数据已保留，可在校准页面选择该面重采。")
     elif complete:
-        print(f"{face} 即时检查暂通过：采集残差={residuals['采集']:.4f} g，"
-              f"验证残差={residuals['独立验证']:.4f} g，限值={LIMITS['residual_g']:.3f} g。",
-              flush=True)
+        feedback = (f"{face} 即时检查暂通过：采集残差={residuals['采集']:.4f} g，"
+                    f"验证残差={residuals['独立验证']:.4f} g，限值={LIMITS['residual_g']:.3f} g。")
     else:
-        print(f"{face} 静止性、朝向及窗口漂移通过；尚缺六面数据，"
-              "校正残差待六面齐全后判断。", flush=True)
+        feedback = (f"{face} 静止性、朝向及窗口漂移通过；尚缺六面数据，"
+                    "校正残差待六面齐全后判断。")
+    print(feedback, flush=True)
+    console_event(face_check=feedback, face_check_status=attempt["face_check"]["status"])
     if complete:
         print("残差基于当前六面拟合，其他面重采后可能改变；最终仍检查全部六面。", flush=True)
 
@@ -357,9 +376,11 @@ def collect(reader, seconds, hz, label, retain=True, samples=None):
             print("@imu-sample " + json.dumps(streamed, allow_nan=False, separators=(",", ":")), flush=True)
             next_stream = now + .2
         if now >= next_report:
-            print(f"{label} 剩余 {max(0., end-now):5.1f}s | "
+            progress = f"{label} 剩余 {max(0., end-now):5.1f}s"
+            print(f"{progress} | "
                   f"原始={vector_text(sample['raw_g'])} g | "
                   f"模长={norm(sample['raw_g']):.4f} g", flush=True)
+            console_event(message=progress)
             next_report = now + 1.
         next_sample = max(next_sample + 1. / hz, now)
     if count < seconds * hz * 0.9:
@@ -367,12 +388,13 @@ def collect(reader, seconds, hz, label, retain=True, samples=None):
     return samples
 
 
-def wait_for_placement(reader, hz):
+def wait_for_placement(reader, hz, message, error):
     prompt = "摆放其中一面、松手，按回车开始（随后保持静止）："
     if os.environ.get("CONSOLE_IMU_SAMPLES") != "1":
         input(prompt)
         return
     print(prompt, flush=True)
+    console_event(waiting=True, message=message, error=error)
     last_read = None
     while True:
         if select.select([sys.stdin], [], [], .2)[0]:
@@ -584,14 +606,17 @@ def capture_faces(reader, args, report):
     remaining = list(args.face or report["pending_faces"])
     if remaining and args.warmup:
         collect(reader, args.warmup, args.hz, "预热", retain=False)
+    placement_message = "放稳并松手，点击继续"
+    placement_error = None
     while remaining:
         print("\n本次待采集：" + " ".join(remaining), flush=True)
-        wait_for_placement(reader, args.hz)
-        collect(reader, 2., args.hz, "等待稳定", retain=False)
+        console_event(pending_faces=remaining, current_face=None)
+        wait_for_placement(reader, args.hz, placement_message, placement_error)
         attempt = {"created_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                    "accepted": False}
         report["attempts"].append(attempt)
         try:
+            collect(reader, 2., args.hz, "等待稳定", retain=False)
             stats = capture_window(reader, args, report, attempt, "measurement",
                                    args.samples_seconds, "采集")
             face = identify_face(stats)
@@ -599,6 +624,7 @@ def capture_faces(reader, args, report):
             if face not in remaining:
                 raise ValueError(f"识别到 {face}；请摆放本次待采集的面。")
             print(f"识别 {face}，请继续保持静止。", flush=True)
+            console_event(current_face=face, message="独立验证中")
             check = capture_window(reader, args, report, attempt, "verification",
                                    args.verify_seconds, "独立验证")
             if identify_face(check) != face:
@@ -607,6 +633,8 @@ def capture_faces(reader, args, report):
             attempt["error"] = str(error)
             save_progress(args.output, report)
             print(f"本面未接受，数据已保存：{error} 请重新摆放。", flush=True)
+            placement_message = "本面未通过，请重新放稳后点击继续"
+            placement_error = str(error)
             continue
         report["measurement"][face], report["verification"][face] = stats, check
         report["pending_faces"].remove(face)
@@ -615,6 +643,9 @@ def capture_faces(reader, args, report):
         print_face_feedback(report, attempt, face)
         save_progress(args.output, report)
         print(f"已保存 {face}；记录：{args.output}", flush=True)
+        console_event(last_face=face, current_face=None, pending_faces=remaining)
+        placement_message = f"{face} 已采集，请摆放下一面"
+        placement_error = None
 
 
 def run(args, live, save_report):
@@ -661,13 +692,15 @@ def run(args, live, save_report):
         if args.resume is not None:
             print(f"续采记录：{args.resume}；请确认仍是同一块 IMU。", flush=True)
         print(f"本次记录：{args.output}", flush=True)
-        print("本次待采集：" + " ".join(args.face or report["pending_faces"]), flush=True)
+        remaining = args.face or report["pending_faces"]
+        print("本次待采集：" + " ".join(remaining), flush=True)
+        console_event(pending_faces=remaining, current_face=None)
     else:
         report = json.loads(args.install_existing.read_text(encoding="utf-8"))
         validate_report(report, args.port)
         print(f"记录验收残差限值={recorded_residual_limit(report):.3f} g。", flush=True)
         print("将把该记录写入当前 MCU，请确认板子是生成这份记录的同一块。", flush=True)
-    input("确认已停止其他程序并支撑、卸力，按回车继续：")
+    wait_for_confirmation("确认已停止其他程序并支撑、卸力，按回车继续：")
     with open_reader(args.port, live) as reader:
         before = reader.configuration()
         if recording:
@@ -683,6 +716,7 @@ def run(args, live, save_report):
                           + f"；尚未写入 MCU。记录：{args.output}", flush=True)
                     return 0
                 report["status"] = "validating"
+                console_event(message="六面整体验证中")
                 bias, scale = fit(report["measurement"])
                 report.update(bias_g=bias, scale=scale)
                 report["verification_residual_g"] = validate_faces(
@@ -696,6 +730,7 @@ def run(args, live, save_report):
                 report["status"] = "installing"
                 save_progress(args.output, report)
             print("开始写入 MCU；若中断，请重新打开校准页面检查当前状态。", flush=True)
+            console_event(message="写入 MCU 中")
             installed = reader.install(bias, scale, before)
             if recording:
                 report.update(status="installed", installed_configuration=installed)

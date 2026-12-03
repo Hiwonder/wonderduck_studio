@@ -8,21 +8,18 @@ import { personAreaReferencePixels } from './control-pages.js';
   const areaValue = document.querySelector('#object-area-value');
   const confidenceInput = document.querySelector('#person-confidence');
   const confidenceValue = document.querySelector('#person-confidence-value');
-  const confidenceKey = 'person-follow-confidence';
   const defaultConfidence = Number(confidenceInput.defaultValue);
   const modelPicker = document.querySelector('#person-model');
   const modelSwitch = modelPicker.labels[0];
   const context = canvas.getContext('2d');
   const recognitionColor = getComputedStyle(canvas).getPropertyValue('--recognition-color').trim();
-  const modelStorageKey = 'wonderduck-person-detection-model';
   let preferredModel = null;
-  try { preferredModel = localStorage.getItem(modelStorageKey); } catch {}
+  let settingsLoaded = false;
   let socket = null;
   let pendingStart = null;
   let confidenceTimer = null;
-  const storedConfidence = Number(localStorage.getItem(confidenceKey));
   const validConfidence = value => Number.isFinite(value) && value >= Number(confidenceInput.min) && value <= Number(confidenceInput.max);
-  let confidence = validConfidence(storedConfidence) ? storedConfidence : defaultConfidence;
+  let confidence = defaultConfidence;
   function showConfidence() {
     confidenceInput.value = String(confidence);
     confidenceValue.textContent = confidence.toFixed(2);
@@ -38,20 +35,30 @@ import { personAreaReferencePixels } from './control-pages.js';
   function setConfidence(value) {
     confidence = value;
     showConfidence();
-    localStorage.setItem(confidenceKey, String(value));
   }
   confidenceInput.addEventListener('input', () => {
+    if (!settingsLoaded) return;
     setConfidence(confidenceInput.valueAsNumber);
     if (confidenceTimer === null) confidenceTimer = setTimeout(sendConfidence, 80);
   });
   confidenceInput.addEventListener('change', () => {
+    if (!settingsLoaded) return;
     if (confidenceTimer !== null) sendConfidence();
+    window.dispatchEvent(new CustomEvent('person-settings-change', {detail: {person_confidence: confidence}}));
   });
-  window.addEventListener('person-confidence-reset', () => {
-    confidence = defaultConfidence;
-    localStorage.removeItem(confidenceKey);
-    showConfidence();
-    sendConfidence();
+  window.addEventListener('person-settings-loaded', event => {
+    const {model, confidence: value} = event.detail;
+    const modelChanged = preferredModel !== model;
+    settingsLoaded = true;
+    preferredModel = model;
+    setConfidence(validConfidence(value) ? value : defaultConfidence);
+    if (modelChanged && (socket || pendingStart)) {
+      window.dispatchEvent(new Event('person-model-change'));
+      stop();
+      start();
+    } else {
+      sendConfidence();
+    }
   });
   function bindTracking() {
     if (socket?.readyState === WebSocket.OPEN && window.__visionControlToken) {
@@ -143,7 +150,7 @@ import { personAreaReferencePixels } from './control-pages.js';
   }
 
   async function start() {
-    if (socket || pendingStart || document.body.dataset.consolePage !== 'person') return;
+    if (!settingsLoaded || socket || pendingStart || document.body.dataset.consolePage !== 'person') return;
     const request = new AbortController();
     pendingStart = request;
     modelPicker.disabled = true;
@@ -221,7 +228,7 @@ import { personAreaReferencePixels } from './control-pages.js';
   modelPicker.addEventListener('change', () => {
     if (modelPicker.disabled) return;
     preferredModel = modelPicker.value;
-    try { localStorage.setItem(modelStorageKey, preferredModel); } catch {}
+    window.dispatchEvent(new CustomEvent('person-settings-change', {detail: {person_model: preferredModel}}));
     window.dispatchEvent(new Event('person-model-change'));
     stop();
     start();

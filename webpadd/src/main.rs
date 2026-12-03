@@ -1,8 +1,7 @@
 //! `webpadd` is the lightweight LAN browser control surface.
 //!
-//! It is intentionally only an intent client: the browser can send normalized sticks and a small
-//! allowlist of actions, while `robotd` remains the only process that owns hardware and policy
-//! state.
+//! It sends browser control requests to `robotd` over IPC, serves device settings and audio,
+//! and runs vision detection on camera frames supplied by the media service.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -35,6 +34,7 @@ mod ipc;
 mod audio;
 mod audio_record;
 mod voice;
+mod mouth_audio;
 mod frame_prefetch;
 mod color_detection;
 mod object_detection;
@@ -65,7 +65,7 @@ const OBSTACLE_PERIOD: Duration = Duration::from_millis(200);
 const LEASE_PERIOD: Duration = Duration::from_millis(100);
 const MIN_LINEAR_SPEED: f64 = 0.0;
 const MAX_LINEAR: f64 = 0.30;
-const MAX_LATERAL: f64 = 0.25;
+const MAX_LATERAL: f64 = 0.30;
 const MAX_ANGULAR: f64 = 1.0;
 const MAX_HEAD: f64 = 2.5;
 const BODY_MAX_Z_UP: f64 = 0.010;
@@ -120,6 +120,7 @@ struct AppState {
     commands: mpsc::Sender<RobotCommand>,
     status: watch::Receiver<BrowserStatus>,
     obstacle_lock: Arc<Mutex<()>>,
+    manual_speed_lock: Arc<Mutex<()>>,
     low_voltage_lock: Arc<Mutex<()>>,
     audio: Arc<Mutex<audio::AudioVolume>>,
     voice: Arc<voice::VoicePlayer>,
@@ -140,10 +141,11 @@ struct AppState {
     pickup_after_phases: Arc<Mutex<settings::TrackingPhaseStore>>,
     mouth_settings: Arc<Mutex<settings::MouthStore>>,
     mouth_sound_directory: PathBuf,
+    mouth_playlist_lock: Arc<Mutex<()>>,
     gamepad_idle_path: PathBuf,
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy)]
 struct Capabilities {
     tof_enabled: bool,
     head_imu_enabled: bool,
@@ -164,6 +166,7 @@ impl Capabilities {
 #[derive(Debug, Clone, Default, Serialize)]
 struct BrowserStatus {
     robotd_connected: bool,
+    wing_flap_enabled: bool,
     #[serde(skip)]
     head_feedback: Option<([u16; 2], [u16; 2])>,
     #[serde(skip)]
@@ -175,6 +178,8 @@ struct BrowserStatus {
     skills: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     active_skill: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sitting: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_skill_timeout: Option<proto::SkillTimeout>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -199,10 +204,6 @@ struct BrowserStatus {
     cpu_temp_c: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     robot_mode: Option<String>,
-    #[serde(skip)]
-    last_robot_mode: Option<String>,
-    #[serde(skip)]
-    mode_generation: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     policy: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -260,12 +261,6 @@ struct BrowserLowVoltage {
     triggered: bool,
 }
 
-impl BrowserStatus {
-    fn uses_roller(&self) -> bool {
-        self.last_robot_mode.as_deref() == Some("roller")
-    }
-}
-
 #[derive(Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ServerMessage {
@@ -292,6 +287,8 @@ enum ServerMessage {
         person_tracking_phase_defaults: settings::TrackingPhaseSettings,
         pickup_after_settings: settings::CoordinatedTrackingSettings,
         pickup_after_phases: settings::TrackingPhaseSettings,
+        pickup_after_defaults: settings::CoordinatedTrackingSettings,
+        pickup_after_phase_defaults: settings::TrackingPhaseSettings,
         color_presets: std::collections::BTreeMap<String, settings::ColorPreset>,
         mouth_sound: String,
         mouth_sound_default: String,
@@ -330,6 +327,8 @@ enum ServerMessage {
         action: proto::MotionTrackingAction,
         accepted: bool,
         reason: Option<String>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        awaiting_input: bool,
     },
     MazeResult {
         action: proto::MotionTrackingAction,
@@ -347,7 +346,7 @@ enum ServerMessage {
 }
 
 enum SettingsSave {
-    Page(u64, settings::Settings),
+    Page(u64, settings::Settings, Option<settings::VisionSettings>),
     Head(u64, settings::HeadTrackingSettings),
     Coordinated(u64, settings::TrackingScope, settings::CoordinatedTrackingSettings),
     Phases(u64, settings::TrackingScope, settings::TrackingPhaseSettings),
@@ -429,6 +428,7 @@ async fn main() -> ExitCode {
         }
     };
     let mut control = ControlState::default();
+    let capabilities = Capabilities::from_environment();
     let audio = audio::AudioVolume::new(&params.audio.device);
     let settings = match settings::Store::load(&args.config) {
         Ok(settings) => settings,
@@ -458,7 +458,7 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let tracking_phases = match settings::TrackingPhaseStore::load(&args.config, coordinated_settings.value.body_gains) {
+    let tracking_phases = match settings::TrackingPhaseStore::load(&args.config) {
         Ok(settings) => settings,
         Err(error) => {
             tracing::error!(%error, "cannot load tracking phase settings");
@@ -501,6 +501,9 @@ async fn main() -> ExitCode {
         control.linear_speed = saved.linear_speed;
         control.turn_speed = saved.turn_speed;
     }
+    if let Ok(status) = robot_manual_speed(&args.socket, proto::ManualSpeedParams::default()).await {
+        control.update_manual_speed(status);
+    }
     control.drive = params.pad_drive;
     let (view_tx, views) = watch::channel(control.view_for(None, Instant::now()));
     let (feedback, _) = broadcast::channel(32);
@@ -516,11 +519,12 @@ async fn main() -> ExitCode {
     let recorder = Arc::new(audio_record::Recorder::new(params.audio.capture_device(), Arc::clone(&voice), recording_dir));
     let state = AppState {
         socket: args.socket.clone(),
-        capabilities: Capabilities::from_environment(),
+        capabilities,
         control: Arc::new(Mutex::new(control)),
         commands: commands.clone(),
         status: status_rx,
         obstacle_lock: Arc::new(Mutex::new(())),
+        manual_speed_lock: Arc::new(Mutex::new(())),
         low_voltage_lock: Arc::new(Mutex::new(())),
         audio: Arc::new(Mutex::new(audio)),
         voice,
@@ -541,6 +545,7 @@ async fn main() -> ExitCode {
         pickup_after_phases: Arc::new(Mutex::new(pickup_after_phases)),
         mouth_settings: Arc::new(Mutex::new(mouth_settings)),
         mouth_sound_directory: PathBuf::from(proto::SOUND_CLIPS_DIR),
+        mouth_playlist_lock: Arc::new(Mutex::new(())),
         gamepad_idle_path: robotd_params::gamepad_idle::Settings::path(&args.config),
     };
 
@@ -605,7 +610,7 @@ fn router(state: AppState, media_port: u16) -> Router {
         .route("/health", get(browser_control_health))
         .route(
             "/",
-            get(move || async move {
+            get(move |State(state): State<AppState>| async move {
                 Html(PAGE.replace("{{MEDIA_PORT}}", &media_port.to_string())
                     .replace("{{APP_VERSION}}", env!("CARGO_PKG_VERSION"))
                     .replace("{{HEAD_PITCH_MIN}}", &proto::HEAD_PITCH_POSITION_RANGE.start().to_string())
@@ -613,11 +618,22 @@ fn router(state: AppState, media_port: u16) -> Router {
                     .replace("{{GAMEPAD_IDLE_MIN}}", &robotd_params::gamepad_idle::Settings::MIN.to_string())
                     .replace("{{GAMEPAD_IDLE_MAX}}", &robotd_params::gamepad_idle::Settings::MAX.to_string())
                     .replace("{{GAMEPAD_IDLE_DEFAULT}}", &robotd_params::gamepad_idle::Settings::default().minutes.to_string())
+                    .replace("{{WING_FLAP_ENABLED}}", if state.status.borrow().wing_flap_enabled { "true" } else { "false" })
+                    .replace("{{WING_FLAP_MIN_MS}}", &proto::WingFlapParams::MIN_MS.to_string())
+                    .replace("{{WING_FLAP_MAX_MS}}", &proto::WingFlapParams::MAX_MS.to_string())
+                    .replace("{{WING_FLAP_SLOW_MS}}", &proto::WingFlapParams::SLOW_MS.to_string())
+                    .replace("{{WING_FLAP_FAST_MS}}", &proto::WingFlapParams::FAST_MS.to_string())
                     .replace("{{TOF_ENABLED}}", if capabilities.tof_enabled { "true" } else { "false" }))
             }),
         )
         .route("/control", get(control_upgrade))
-        .route("/capabilities", get(move || async move { axum::Json(capabilities) }))
+        .route("/capabilities", get(|State(state): State<AppState>| async move {
+            axum::Json(serde_json::json!({
+                "tof_enabled": state.capabilities.tof_enabled,
+                "head_imu_enabled": state.capabilities.head_imu_enabled,
+                "wing_flap_enabled": state.status.borrow().wing_flap_enabled,
+            }))
+        }))
         .route("/objects", get(object_detection::upgrade))
         .route("/object-models", get(object_detection::available_models))
         .route("/colors", get(color_detection::upgrade))
@@ -657,7 +673,11 @@ fn router(state: AppState, media_port: u16) -> Router {
         .route("/audio-recording", get(audio_record::get).delete(audio_record::delete))
         .route("/audio-recording/start", axum::routing::post(audio_record::start))
         .route("/audio-recording/stop", axum::routing::post(audio_record::stop))
-        .route("/voice-message", axum::routing::post(voice::post_message).layer(axum::extract::DefaultBodyLimit::disable()))
+        .route("/voice-message", axum::routing::post(voice::post_message).with_state(Arc::clone(&state.voice)))
+        .route("/mouth-audio", get(mouth_audio::get).put(mouth_audio::set))
+        .route("/mouth-audio.js", get(|| async { ([(axum::http::header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../web/mouth-audio.js")) }))
+        .route("/mouth-audio/import", axum::routing::post(mouth_audio::import)
+            .layer(axum::extract::DefaultBodyLimit::max(mouth_audio::MAX_UPLOAD)))
         .route("/voice.js", get(|| async { ([(axum::http::header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../web/voice.js")) }))
         .route(
             "/controls.js",
@@ -769,8 +789,10 @@ async fn control_session(mut socket: WebSocket, state: AppState, client: Control
         coordinated_settings, coordinated_defaults: settings::CoordinatedTrackingSettings::default(),
         tracking_phases, tracking_phase_defaults: settings::TrackingPhaseSettings::default(), color_presets,
         person_coordinated_settings, person_coordinated_defaults: settings::CoordinatedTrackingSettings::person_defaults(),
-        person_tracking_phases, person_tracking_phase_defaults: settings::TrackingPhaseSettings::person_defaults(),
+        person_tracking_phases, person_tracking_phase_defaults: settings::TrackingPhaseSettings::default(),
         pickup_after_settings, pickup_after_phases,
+        pickup_after_defaults: settings::CoordinatedTrackingSettings::pickup_after_defaults(),
+        pickup_after_phase_defaults: settings::TrackingPhaseSettings::pickup_after_defaults(),
         mouth_sound, mouth_sound_default: String::new(), mouth_sound_clips,
     })
         .await
@@ -850,7 +872,7 @@ async fn control_loop(
         }
         let (actions, generation, owner, release) = {
             let mut control = state.control.lock().await;
-            control.roller = state.status.borrow().uses_roller();
+            control.wing_flap_supported = state.status.borrow().wing_flap_enabled;
             let now = Instant::now();
             control.update_head_stick(&state.status.borrow(), now);
             let (mut calls, actions) = control.tick(now, *connected.borrow());

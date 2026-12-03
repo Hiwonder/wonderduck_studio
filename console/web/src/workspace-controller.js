@@ -49,15 +49,16 @@ export function createWorkspaceController({
     if (controlPages.has(page) && !ready) control.classList.toggle('frame-clearing', !frames.hasControl());
     control.hidden = !controlPages.has(page);
     control.inert = !ready;
-    $('monitor').hidden = controlPages.has(page) || page === 'network' || page === 'models';
+    $('monitor').hidden = controlPages.has(page) || page === 'network' || page === 'models' || page === 'feedback';
     for (const id of ['network', 'models']) {
       const panel = $(id + '-workspace');
       panel.hidden = page !== id;
       panel.inert = !ready;
     }
     for (const panel of document.querySelectorAll('[data-workspace-panel]')) {
-      panel.hidden = panel.dataset.workspacePanel !== page;
-      panel.inert = !ready;
+      const panelPage = panel.dataset.workspacePanel;
+      panel.hidden = panelPage !== page;
+      panel.inert = !ready && panelPage !== 'feedback';
     }
     onPreview(page);
     const notice = $('workspace-notice');
@@ -96,6 +97,7 @@ export function createWorkspaceController({
     if (unconfirmed) {
       return { unconfirmed, warning: friendlyErrorMessage(result.warning || '卸力未确认') + ' 当前页面仅可查看。' };
     }
+    if (page === 'status' && result.warning) return { unconfirmed, warning: result.warning };
     const missing = result?.partial === true && page !== 'calibration' && Array.isArray(result.unavailable_ids);
     return { unconfirmed, warning: missing ? 'ID ' + result.unavailable_ids.join('、') + ' 未连接，其他舵机可正常操作。' : '' };
   }
@@ -240,7 +242,7 @@ export function createWorkspaceController({
       const message = friendlyErrorMessage(error.message) + ' 设备操作暂不可用，请重新点击当前页面重试。';
       show(next, message, false, true);
       preview(next).catch(error => console.debug('操控预览不可用', error.message));
-      onFailure(next, error, restoring);
+      onFailure(error, restoring);
     } finally {
       if (phase === 'entering' || phase === 'restoring') phase = 'idle';
       operation = null;

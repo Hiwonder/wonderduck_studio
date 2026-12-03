@@ -1,13 +1,11 @@
-# webpadd -- a lightweight LAN browser intent client.
-#
-# Install to /etc/systemd/system/webpadd.service.
+# Standalone unit for images that install webpadd under /opt/robot/daemon/current.
+# On RK3566 and UNO Q source installations, robotd launches the webpadd binary beside it.
 
 [Unit]
 Description=Robot LAN browser intent client
 After=robotd.service padd.service local-fs.target
 Wants=robotd.service
-# A systemd start stops the gamepad service before the browser service is allowed to run. The
-# shared /run/robotd lock in both binaries also covers direct manual launches.
+# Starting this standalone unit stops the standalone gamepad service.
 Conflicts=padd.service
 
 [Service]

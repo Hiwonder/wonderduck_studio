@@ -129,9 +129,8 @@ def _gyro_statistics(samples):
 class HeadCalibration:
     """Consume validated samples from the single QMI worker; never open I2C."""
 
-    def __init__(self, hz, store=None, *, warmup_seconds=WARMUP_SECONDS,
+    def __init__(self, *, store=None, warmup_seconds=WARMUP_SECONDS,
                  measurement_seconds=MEASUREMENT_SECONDS, verification_seconds=VERIFICATION_SECONDS):
-        self.hz = hz
         self.store = store or ProfileStore()
         self.warmup_seconds = warmup_seconds
         self.measurement_seconds = measurement_seconds
@@ -238,6 +237,8 @@ class HeadCalibration:
         self.state.update(active=False, waiting=False, result=result, phase=result, message=message)
         if result == "failed":
             self.state["error"] = message
+        else:
+            self.state.pop("error", None)
         self.owner = None
         self.samples = []
         self.apply_grace_until = None
@@ -348,7 +349,7 @@ class HeadCalibration:
                 if face:
                     self.measurements.pop(face, None)
                     self.verification.pop(face, None)
-                self.state.update(waiting=True, message=f"本面未接受：{error}", error=str(error),
+                self.state.update(waiting=True, message="本面未通过，请重新放稳后点击继续", error=str(error),
                                   current_face=None)
                 self.samples, self.window_start = [], None
             else:

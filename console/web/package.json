@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "vite build --outDir build --emptyOutDir false"
+    "build": "vite build --outDir build --emptyOutDir false",
+    "test": "node --test tests/*.test.js"
   },
   "dependencies": {
     "three": "0.180.0",
