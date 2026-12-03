@@ -469,6 +469,21 @@ pub(super) struct ControlPeer {
     mouth: MouthGesture,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ControlClaimError {
+    AwaitingInput,
+    Rejected(String),
+}
+
+impl From<ControlClaimError> for String {
+    fn from(error: ControlClaimError) -> Self {
+        match error {
+            ControlClaimError::AwaitingInput => "请等待连接并松开所有控制后重新操作".into(),
+            ControlClaimError::Rejected(reason) => reason,
+        }
+    }
+}
+
 impl ControlPeer {
     pub fn new(client: ControlClient, token: String) -> Self {
         Self {
@@ -704,19 +719,19 @@ impl ControlState {
         }
     }
 
-    pub fn claim(&mut self, session: u64, now: Instant) -> Result<bool, &'static str> {
+    pub fn claim(&mut self, session: u64, now: Instant) -> Result<bool, ControlClaimError> {
         if self.owner.is_some_and(|owner| owner != session) || self.owner_closing || self.stops_pending != 0 {
-            return Err("控制权已被其他设备占用");
+            return Err(ControlClaimError::Rejected("控制权已被其他设备占用".into()));
         }
         let ready = self.peers.get(&session).is_some_and(|peer| peer.ready(now));
         if !self.connected || !ready || (self.owner == Some(session) && (!self.armed || !self.fresh(now))) {
-            return Err("请等待连接并松开所有控制后重新操作");
+            return Err(ControlClaimError::AwaitingInput);
         }
         if self.human_held {
             return Ok(false);
         }
         if self.human_acquiring {
-            return Err("控制权请求尚未完成");
+            return Err(ControlClaimError::Rejected("控制权请求尚未完成".into()));
         }
         if self.owner.is_none() {
             self.owner = Some(session);

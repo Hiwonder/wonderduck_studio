@@ -82,13 +82,13 @@ pub(super) struct VisionSettings {
 impl Default for VisionSettings {
     fn default() -> Self {
         Self {
-            line_pitch: None,
+            line_pitch: Some(1300),
             target_tracking_pitch: None,
             target_pitch: 2200,
             pickup_after_pitch: 2200,
             person_pitch: 2100,
-            person_stop_area: 426_667,
-            person_area_deadzone: 106_667,
+            person_stop_area: 425_000,
+            person_area_deadzone: 105_000,
             person_confidence: super::person_models::DEFAULT_PERSON_CONFIDENCE,
             person_model: None,
         }
@@ -166,6 +166,17 @@ pub(super) struct CoordinatedTrackingSettings {
 impl Default for CoordinatedTrackingSettings {
     fn default() -> Self {
         Self {
+            body_gains: [2.0, 0.2, 1.0],
+            final_point: [160.0, 150.0],
+            final_tolerance: [15.0, 15.0],
+            ..Self::person_defaults()
+        }
+    }
+}
+
+impl CoordinatedTrackingSettings {
+    pub(super) fn pickup_after_defaults() -> Self {
+        Self {
             head_target_point: Some(proto::HEAD_TRACKING_DEFAULT_POINT),
             head_deadzone: [0.1, 0.05],
             head_gains: [[0.5, 0.04, 0.01]; 2],
@@ -178,17 +189,15 @@ impl Default for CoordinatedTrackingSettings {
             mouth_after: proto::TimedMouthPosition::default(),
         }
     }
-}
 
-impl CoordinatedTrackingSettings {
     pub(super) fn person_defaults() -> Self {
         Self {
             head_target_point: None,
             head_deadzone: [0.05, 0.05],
             head_gains: [[2.0, 0.0, 0.1], [2.8, 0.2, 0.5]],
-            body_gains: [2.0, 0.2, 1.0],
+            body_gains: [2.0, 0.2, 2.0],
             final_point: [160.0, 90.0],
-            final_tolerance: [40.0, 18.75],
+            final_tolerance: [30.0, 18.75],
             arrival_delay_s: 1.0,
             arrival_skill: "ground_pick".into(),
             mouth_before: proto::TimedMouthPosition { enabled: true, open: 1.0, duration_s: 0.5 },
@@ -236,16 +245,16 @@ pub(super) struct TrackingPhaseSettings {
 
 impl Default for TrackingPhaseSettings {
     fn default() -> Self {
-        Self { final_body_gains: [0.2, 0.3, 1.0], approach_linear_limit: None,
-            final_linear_limit: proto::COORDINATED_TRACKING_DEFAULT_FINAL_LINEAR_LIMIT,
-            final_lateral_limit: proto::COORDINATED_TRACKING_DEFAULT_FINAL_LINEAR_LIMIT }
+        Self { final_body_gains: [1.0, 1.0, 1.0], approach_linear_limit: Some(0.3),
+            final_linear_limit: 0.06, final_lateral_limit: 0.07 }
     }
 }
 
 impl TrackingPhaseSettings {
-    pub(super) fn person_defaults() -> Self {
-        Self { final_body_gains: [1.0, 1.0, 1.0], approach_linear_limit: Some(0.3),
-            final_linear_limit: 0.06, final_lateral_limit: 0.07 }
+    pub(super) fn pickup_after_defaults() -> Self {
+        Self { final_body_gains: [0.2, 0.3, 1.0], approach_linear_limit: None,
+            final_linear_limit: proto::COORDINATED_TRACKING_DEFAULT_FINAL_LINEAR_LIMIT,
+            final_lateral_limit: proto::COORDINATED_TRACKING_DEFAULT_FINAL_LINEAR_LIMIT }
     }
 
     fn valid(&self) -> bool {
@@ -268,20 +277,20 @@ impl TrackingPhaseStore {
         let value = match fs::read_to_string(&path) {
             Ok(text) => serde_json::from_str::<TrackingPhaseSettings>(&text)
                 .map_err(|error| format!("解析搬运动作后速度参数 {} 失败：{error}", path.display()))?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => TrackingPhaseSettings::default(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => TrackingPhaseSettings::pickup_after_defaults(),
             Err(error) => return Err(format!("读取搬运动作后速度参数 {} 失败：{error}", path.display())),
         };
         if !value.valid() { return Err(format!("搬运动作后速度参数 {} 包含无效值", path.display())); }
         Ok(Self { path, value })
     }
 
-    pub(super) fn load(config: &Path, initial_gains: [f64; 3]) -> Result<Self, String> {
+    pub(super) fn load(config: &Path) -> Result<Self, String> {
         let path = config.with_extension("tracking-phases.json");
         let value = match fs::read_to_string(&path) {
             Ok(text) => serde_json::from_str::<TrackingPhaseSettings>(&text)
                 .map_err(|error| format!("解析分阶段追踪参数 {} 失败：{error}", path.display()))?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let initial = TrackingPhaseSettings { final_body_gains: initial_gains, ..Default::default() };
+                let initial = TrackingPhaseSettings::default();
                 if !initial.valid() { return Err("分阶段追踪初始参数无效".into()); }
                 write_json(&path, &initial)
                     .map_err(|error| format!("初始化分阶段追踪参数 {} 失败：{error}", path.display()))?;
@@ -307,7 +316,7 @@ impl TrackingPhaseStore {
             Ok(text) => serde_json::from_str::<TrackingPhaseSettings>(&text)
                 .map_err(|error| format!("解析行人跟随速度参数 {} 失败：{error}", path.display()))?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let initial = TrackingPhaseSettings::person_defaults();
+                let initial = TrackingPhaseSettings::default();
                 if !initial.valid() { return Err("行人跟随速度初始参数无效".into()); }
                 write_json(&path, &initial)
                     .map_err(|error| format!("初始化行人跟随速度参数 {} 失败：{error}", path.display()))?;
@@ -342,6 +351,11 @@ pub(super) struct ColorPreset {
 }
 
 impl ColorPreset {
+    const BLACK: Self = Self {
+        reference: ColorReference { rgb: [14, 12, 15], lab: [9.0, 130.0, 126.0] },
+        threshold: 0.37,
+    };
+
     fn valid(&self) -> bool {
         self.reference.valid() && self.threshold.is_finite() && (0.0..=1.0).contains(&self.threshold)
     }
@@ -358,10 +372,11 @@ impl Default for Settings {
             },
             tracking: TrackingSettings {
                 reference_area: Some(0.0869), line_speed: default_line_speed(), line_target_x: Some(160.0), deadzone: [0.1, 0.05],
-                gains: [[0.5, 0.04, 0.01], [0.5, 0.04, 0.01]],
+                gains: [[0.5, 0.04, 0.01], [0.8, 0.04, 0.01]],
             },
             vision: Some(VisionSettings::default()),
-            color_threshold: 0.37, color_reference: None, object_label: Some(0),
+            color_threshold: ColorPreset::BLACK.threshold,
+            color_reference: Some(ColorPreset::BLACK.reference), object_label: Some(0),
             obstacle: proto::ObstacleParams::default(),
             low_voltage: proto::LowVoltageParams::default(),
             // The board's mixer initialization uses the full PCM playback range.
@@ -430,7 +445,13 @@ impl ColorStore {
         let value = match fs::read_to_string(&path) {
             Ok(text) => serde_json::from_str::<BTreeMap<String, ColorPreset>>(&text)
                 .map_err(|error| format!("解析保存的颜色 {} 失败：{error}", path.display()))?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::from([
+                ("black".to_owned(), ColorPreset::BLACK),
+                ("red".to_owned(), ColorPreset {
+                    reference: ColorReference { rgb: [109, 36, 38], lab: [66.0, 160.0, 144.0] },
+                    threshold: 0.39,
+                }),
+            ]),
             Err(error) => return Err(format!("读取保存的颜色 {} 失败：{error}", path.display())),
         };
         if value.iter().any(|(name, preset)| name.trim().is_empty() || !preset.valid()) {
@@ -559,19 +580,21 @@ pub(super) struct CoordinatedStore {
 
 impl CoordinatedStore {
     pub(super) fn load(config: &Path) -> Result<Self, String> {
-        Self::load_with_extension(config, "coordinated-pid.json")
+        Self::load_with_extension(config, "coordinated-pid.json", CoordinatedTrackingSettings::default)
     }
 
     pub(super) fn load_pickup_after(config: &Path) -> Result<Self, String> {
-        Self::load_with_extension(config, "pickup-after-pid.json")
+        Self::load_with_extension(config, "pickup-after-pid.json", CoordinatedTrackingSettings::pickup_after_defaults)
     }
 
-    fn load_with_extension(config: &Path, extension: &str) -> Result<Self, String> {
+    fn load_with_extension(config: &Path, extension: &str,
+        defaults: fn() -> CoordinatedTrackingSettings) -> Result<Self, String>
+    {
         let path = config.with_extension(extension);
         let value = match fs::read_to_string(&path) {
             Ok(text) => serde_json::from_str::<CoordinatedTrackingSettings>(&text)
                 .map_err(|error| format!("解析联合追踪参数 {} 失败：{error}", path.display()))?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => CoordinatedTrackingSettings::default(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => defaults(),
             Err(error) => return Err(format!("读取联合追踪参数 {} 失败：{error}", path.display())),
         };
         if !value.valid() {

@@ -27,11 +27,13 @@ export function createRun() {
     pending: false,
     cancelled: false,
     stopSent: false,
+    startRetries: 0,
     timer: null,
 
     begin() {
       this.pending = true;
       this.cancelled = this.stopSent = false;
+      this.startRetries = 0;
     },
 
     accept(accepted, ready = true) {
@@ -76,7 +78,7 @@ export function createControlPages() {
   const pickup = {vision: createVisionState(), coordinatedRun: createRun(), before: createTrackingProfile(),
     after: createTrackingProfile(), robotStage: null, runScope: null};
   const line = {vision: createVisionState(), run: createRun(), point: null,
-    speed: 0.15, targetX: 160, referenceArea: 0.0869, deadzone: [0.1, 0.05], gains: [[0.5, 0.04, 0.01], [0.5, 0.04, 0.01]]};
+    speed: 0.15, targetX: 160, referenceArea: 0.0869, deadzone: [0.1, 0.05], gains: [[0.5, 0.04, 0.01], [0.8, 0.04, 0.01]]};
   const maze = {run: createRun(), settings: null};
   return {control, person, target, pickup, line, maze};
 }

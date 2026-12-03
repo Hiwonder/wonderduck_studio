@@ -322,6 +322,12 @@ import { bindMotionInput } from './motion-input.js';
       let coordinatedSettingsReady = false, coordinatedLeaseReady = false, coordinatedDefaults = null;
       let phaseReady = false, phaseDefaults = null;
       let personCoordinatedDefaults = null, personPhaseDefaults = null;
+      let pickupAfterDefaults = null, pickupAfterPhaseDefaults = null;
+      const trackingDefaultsFor = scope => {
+        if (scope === 'person') return [personCoordinatedDefaults, personPhaseDefaults];
+        if (scope === 'pickup_after') return [pickupAfterDefaults, pickupAfterPhaseDefaults];
+        return [coordinatedDefaults, phaseDefaults];
+      };
       const trackingProfiles = {target: pages.pickup.before, pickup_after: pages.pickup.after, person: pages.person.profile};
       let trackingScope = 'target';
       const pickupStageButtons = [...document.querySelectorAll('[data-pickup-stage]')];
@@ -346,17 +352,17 @@ import { bindMotionInput } from './motion-input.js';
       let coordinatedOwner = null;
       const idleCoordinated = createRun();
       let coordinatedRun = selectedPage?.coordinatedRun ?? idleCoordinated;
-      const coordinatedHeadDeadzone = [0.1, 0.05];
+      const coordinatedHeadDeadzone = [0.05, 0.05];
       const coordinatedHeadTarget = [160, 90];
-      const coordinatedGains = [[0.5, 0.04, 0.01], [0.5, 0.04, 0.01]];
-      const coordinatedBodyGains = [0.2, 0.3, 1.0];
-      const finalBodyGains = [0.2, 0.3, 1.0];
-      let approachLinearLimit = null, finalLinearLimit = 0.1, finalLateralLimit = 0.1;
-      const coordinatedFinalPoint = [180, 150];
-      const coordinatedFinalTolerance = [10, 10];
+      const coordinatedGains = [[2.0, 0, 0.1], [2.8, 0.2, 0.5]];
+      const coordinatedBodyGains = [2.0, 0.2, 1.0];
+      const finalBodyGains = [1.0, 1.0, 1.0];
+      let approachLinearLimit = 0.3, finalLinearLimit = 0.06, finalLateralLimit = 0.07;
+      const coordinatedFinalPoint = [160, 150];
+      const coordinatedFinalTolerance = [15, 15];
       const coordinatedMouth = {
-        before: {enabled: false, open: 0, duration_s: 0.5},
-        after: {enabled: false, open: 0, duration_s: 0.5},
+        before: {enabled: true, open: 1, duration_s: 0.5},
+        after: {enabled: true, open: 1, duration_s: 0},
       };
       const imagePercent = (value, axis) => Math.max(0, Math.min(100, value / headImageSize[axis] * 100));
       const headToleranceInPixels = deadzone => [deadzone[1] * headImageSize[0], deadzone[0] * headImageSize[1]];
@@ -1016,8 +1022,9 @@ import { bindMotionInput } from './motion-input.js';
             if (person) restorePersonLimits();
             queueSettings();
             flushSettings();
-            applyCoordinatedSettings(person ? personCoordinatedDefaults : coordinatedDefaults);
-            applyPhaseSettings(person ? personPhaseDefaults : phaseDefaults);
+            const [coordinated, phases] = trackingDefaultsFor(trackingScope);
+            applyCoordinatedSettings(coordinated);
+            applyPhaseSettings(phases);
             queueCoordinatedSettings();
             queuePhaseSettings();
             flushCoordinatedSettings();
@@ -1050,14 +1057,16 @@ import { bindMotionInput } from './motion-input.js';
         window.dispatchEvent(new Event('vision-recognition-stop'));
         applySettings(settingsDefaults, true);
         applyHeadSettings(headSettingsDefaults);
-        applyCoordinatedSettings(trackingScope === 'person' ? personCoordinatedDefaults : coordinatedDefaults);
-        applyPhaseSettings(trackingScope === 'person' ? personPhaseDefaults : phaseDefaults);
+        const [coordinated, phases] = trackingDefaultsFor(trackingScope);
+        applyCoordinatedSettings(coordinated);
+        applyPhaseSettings(phases);
         headPositionWanted = false;
         applySpeed(settingsDefaults.linear_speed);
         queueSettings(); queueHeadSettings();
         for (const [scope, profile] of Object.entries(trackingProfiles)) {
-          profile.coordinated = JSON.parse(JSON.stringify(scope === 'person' ? personCoordinatedDefaults : coordinatedDefaults));
-          profile.phases = JSON.parse(JSON.stringify(scope === 'person' ? personPhaseDefaults : phaseDefaults));
+          const [coordinated, phases] = trackingDefaultsFor(scope);
+          profile.coordinated = JSON.parse(JSON.stringify(coordinated));
+          profile.phases = JSON.parse(JSON.stringify(phases));
           profile.coordinatedDirty = profile.phaseDirty = true;
           profile.coordinatedFailed = profile.phaseFailed = false;
           flushCoordinatedSettings(false, scope);
@@ -1167,7 +1176,7 @@ import { bindMotionInput } from './motion-input.js';
         const headOnlyPhase = vision.robotPhase === 'approach' ? '头部追踪'
           : vision.robotPhase === 'waiting_target' ? '头部追踪 · 等待目标' : phases[vision.robotPhase];
         const phase = preparing ? (powerPending === 'start' ? '正在启动' : '等待机器人就绪')
-          : vision.awaitingTarget ? '等待识别画面'
+          : vision.awaitingTarget ? (vision.targetReady && !driveControlReady ? '等待机器人就绪' : '等待识别画面')
           : lineRun.active ? (vision.robotPhase === 'fallen' ? phases.fallen : pages.line.point ? '自主巡线' : '等待识别巡线')
           : coordinatedRun.active || (coordinatedRun.pending && !coordinatedRun.cancelled)
             ? ((targetHeadOnly() ? headOnlyPhase : phases[vision.robotPhase])
@@ -1201,7 +1210,10 @@ import { bindMotionInput } from './motion-input.js';
         const personFollow = document.body.dataset.consolePage === 'person';
         const headOnly = targetHeadOnly();
         const startPitch = headPositionTarget;
-        if (action === 'start') vision.startPitch = startPitch ?? 1500;
+        if (action === 'start') {
+          vision.startPitch = startPitch ?? 1500;
+          sendInput();
+        }
         const pickup = pickupPage() && action !== 'stop' ? pickupParameters(pages.pickup.runScope ?? 'target') : null;
         const pickupAfter = pickup && pages.pickup.runScope === null ? {
           action: 'start', target: null, camera: null, stop_area_px: null, stop_area_deadzone_px: 0,
@@ -1677,6 +1689,7 @@ import { bindMotionInput } from './motion-input.js';
       });
       const startSelectedTracking = () => {
         if (!studioActive || !state.active || !session.open || motionUnavailable()
+          || !controlLeaseReady || !driveControlReady || otherController
           || !vision.awaitingTarget || !vision.targetReady || !visionDirect[visionSource]
           || lineRun.pending || coordinatedOwner !== null
           || ((targetHeadOnly() || lineFollowing()) && headPositionTarget === null)) return;
@@ -2474,6 +2487,7 @@ import { bindMotionInput } from './motion-input.js';
         updateSettingsState();
         restoreSharedSettings();
         reconcileHeadPosition();
+        if (driveControlReady && !otherController && (!wasReady || previouslyBlocked)) startSelectedTracking();
       };
       const updateMode = (nextMode, announce = true) => {
         const next = modeCopy[nextMode] ? nextMode : "drive";
@@ -2527,6 +2541,10 @@ import { bindMotionInput } from './motion-input.js';
             ? message.person_coordinated_defaults : coordinatedDefaults;
           personPhaseDefaults = validPhaseSettings(message.person_tracking_phase_defaults)
             ? message.person_tracking_phase_defaults : phaseDefaults;
+          pickupAfterDefaults = validCoordinatedSettings(message.pickup_after_defaults)
+            ? message.pickup_after_defaults : coordinatedDefaults;
+          pickupAfterPhaseDefaults = validPhaseSettings(message.pickup_after_phase_defaults)
+            ? message.pickup_after_phase_defaults : phaseDefaults;
           const receivedProfiles = {
             target: [message.coordinated_settings, message.tracking_phases],
             pickup_after: [message.pickup_after_settings, message.pickup_after_phases],
@@ -2710,6 +2728,22 @@ import { bindMotionInput } from './motion-input.js';
           const owner = coordinatedOwner;
           const current = owner === coordinatedRun && !owner.cancelled && studioActive;
           if (message.action === 'start' && owner?.pending) {
+            if (current && !message.accepted && message.awaiting_input && owner.startRetries < 2) {
+              owner.startRetries += 1;
+              setTimeout(() => {
+                if (coordinatedOwner !== owner || !owner.pending) return;
+                if (owner.cancelled || !studioActive || !state.active || !session.open
+                    || otherController || motionUnavailable()) {
+                  owner.accept(false);
+                  owner.clearTimer();
+                  coordinatedOwner = null;
+                  updateMazeButton();
+                  return;
+                }
+                sendCoordinated('start');
+              }, 80);
+              return;
+            }
             const mustStop = owner.accept(message.accepted, current);
             if (owner.active) {
               const changedPitch = (targetHeadOnly() || selectedPage === pages.person)

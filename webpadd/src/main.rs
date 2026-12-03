@@ -287,6 +287,8 @@ enum ServerMessage {
         person_tracking_phase_defaults: settings::TrackingPhaseSettings,
         pickup_after_settings: settings::CoordinatedTrackingSettings,
         pickup_after_phases: settings::TrackingPhaseSettings,
+        pickup_after_defaults: settings::CoordinatedTrackingSettings,
+        pickup_after_phase_defaults: settings::TrackingPhaseSettings,
         color_presets: std::collections::BTreeMap<String, settings::ColorPreset>,
         mouth_sound: String,
         mouth_sound_default: String,
@@ -325,6 +327,8 @@ enum ServerMessage {
         action: proto::MotionTrackingAction,
         accepted: bool,
         reason: Option<String>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        awaiting_input: bool,
     },
     MazeResult {
         action: proto::MotionTrackingAction,
@@ -454,7 +458,7 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let tracking_phases = match settings::TrackingPhaseStore::load(&args.config, coordinated_settings.value.body_gains) {
+    let tracking_phases = match settings::TrackingPhaseStore::load(&args.config) {
         Ok(settings) => settings,
         Err(error) => {
             tracing::error!(%error, "cannot load tracking phase settings");
@@ -785,8 +789,10 @@ async fn control_session(mut socket: WebSocket, state: AppState, client: Control
         coordinated_settings, coordinated_defaults: settings::CoordinatedTrackingSettings::default(),
         tracking_phases, tracking_phase_defaults: settings::TrackingPhaseSettings::default(), color_presets,
         person_coordinated_settings, person_coordinated_defaults: settings::CoordinatedTrackingSettings::person_defaults(),
-        person_tracking_phases, person_tracking_phase_defaults: settings::TrackingPhaseSettings::person_defaults(),
+        person_tracking_phases, person_tracking_phase_defaults: settings::TrackingPhaseSettings::default(),
         pickup_after_settings, pickup_after_phases,
+        pickup_after_defaults: settings::CoordinatedTrackingSettings::pickup_after_defaults(),
+        pickup_after_phase_defaults: settings::TrackingPhaseSettings::pickup_after_defaults(),
         mouth_sound, mouth_sound_default: String::new(), mouth_sound_clips,
     })
         .await

@@ -228,7 +228,7 @@ pub(super) async fn dispatch_motion_tracking(session: u64, mut params: proto::Mo
     {
         params.initial_pitch = Some(state.settings.lock().await.value.as_ref()
             .and_then(|settings| settings.vision.as_ref())
-            .and_then(|vision| vision.line_pitch)
+            .map_or_else(|| settings::VisionSettings::default().line_pitch, |vision| vision.line_pitch)
             .unwrap_or(duck_control::hx::PHYSICAL_HOME_ENCODER_TARGETS[6]));
     }
     let response = |accepted, reason| ServerMessage::MotionTrackingResult { action: params.action, accepted, reason };
@@ -332,11 +332,18 @@ pub(super) async fn dispatch_head_tracking(session: u64, params: proto::HeadTrac
 pub(super) async fn dispatch_coordinated_tracking(session: u64, mut params: proto::CoordinatedTrackingParams, state: &AppState) -> ServerMessage {
     let action = params.action;
     let person_follow = params.stop_area_px.is_some();
-    let response = |accepted, reason| ServerMessage::CoordinatedTrackingResult { action, accepted, reason };
+    let response = |accepted, reason| ServerMessage::CoordinatedTrackingResult {
+        action, accepted, reason, awaiting_input: false,
+    };
     if !params.valid() { return response(false, Some("目标、相机或联合追踪参数无效".into())); }
     if params.action == proto::MotionTrackingAction::Start
-        && let Err(reason) = acquire_human(session, state).await
-    { return response(false, Some(reason)); }
+        && let Err(error) = claim_human(session, state).await
+    {
+        let awaiting_input = error == ControlClaimError::AwaitingInput;
+        return ServerMessage::CoordinatedTrackingResult {
+            action, accepted: false, reason: Some(error.into()), awaiting_input,
+        };
+    }
     let (reply, receiver) = oneshot::channel();
     let (human_generation, tracking_generation, desired_params) = {
         let mut control = state.control.lock().await;
@@ -625,6 +632,10 @@ pub(super) async fn dispatch_action(session: u64, action: Action, model_id: Opti
 }
 
 pub(super) async fn acquire_human(session: u64, state: &AppState) -> Result<(), String> {
+    claim_human(session, state).await.map_err(String::from)
+}
+
+async fn claim_human(session: u64, state: &AppState) -> Result<(), ControlClaimError> {
     let generation = {
         let mut control = state.control.lock().await;
         if !control.claim(session, Instant::now())? {
@@ -635,23 +646,23 @@ pub(super) async fn acquire_human(session: u64, state: &AppState) -> Result<(), 
     let result = lease_request(state, session, generation, proto::HumanControlAction::AcquireIfFree).await;
     let mut control = state.control.lock().await;
     if control.owner != Some(session) || control.human_generation != generation {
-        return Err("操作已失效，请重新操作".into());
+        return Err(ControlClaimError::Rejected("操作已失效，请重新操作".into()));
     }
     control.human_acquiring = false;
     match result {
         Ok(result) if result.accepted && control.human_held => Ok(()),
         Ok(result) => {
             control.lose_human_control();
-            Err(match result.reason.as_deref() {
+            Err(ControlClaimError::Rejected(match result.reason.as_deref() {
                 Some("busy") => "控制权已被其他设备占用".into(),
                 Some("robot_busy") => "机器人正在执行动作或尚未准备好".into(),
                 Some("tracking_active") => "自主追踪或避障行走正在控制机器人。".into(),
                 _ => result.reason.unwrap_or_else(|| "控制权繁忙，请松开所有控制后重新操作".into()),
-            })
+            }))
         }
         Err(error) => {
             control.lose_human_control();
-            Err(error)
+            Err(ControlClaimError::Rejected(error))
         }
     }
 }
