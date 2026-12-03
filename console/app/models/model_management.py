@@ -237,13 +237,8 @@ class ModelManager:
                 not isinstance(expected_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_sha256)):
             raise ValueError("模型 SHA-256 无效")
         with self._pending_operation():
-            try:
+            if slot not in POLICY_ENTRYPOINTS:
                 result = self._rpc("robot.managedModels", {})
-            except OSError:
-                # A known built-in can be queued while the controller is offline.
-                if slot not in POLICY_ENTRYPOINTS:
-                    raise
-            else:
                 enabled, models = self._loaded(result)
                 if not enabled:
                     raise ValueError("实机未启用策略模型")
@@ -251,7 +246,7 @@ class ModelManager:
                     if result.get("supports_custom_models") is not True:
                         raise ValueError("当前控制服务不支持自定义模型")
                     slot = "custom_" + hashlib.sha256(filename.encode("utf-8")).hexdigest()[:32]
-                elif models or slot not in POLICY_ENTRYPOINTS:
+                else:
                     self._lookup(slot, models)
             pending = self._read_pending()
             candidate, sha = self._stage(slot, source, length, filename, root=self.pending)

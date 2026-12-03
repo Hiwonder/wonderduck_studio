@@ -23,7 +23,7 @@ use crate::person_models::{DEFAULT_PERSON_CONFIDENCE, PersonDecoder, Yolov6nDeco
 
 const YOLO26N_THRESHOLD: f32 = 0.25;
 
-fn valid_person_confidence(value: f32) -> bool {
+pub(super) fn valid_person_confidence(value: f32) -> bool {
     (0.01..=1.0).contains(&value)
 }
 

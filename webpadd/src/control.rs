@@ -137,6 +137,8 @@ pub(super) enum BrowserMessage {
     SaveSettings {
         request_id: u64,
         settings: settings::Settings,
+        #[serde(default)]
+        vision_base: Option<settings::VisionSettings>,
     },
     SaveHeadSettings {
         request_id: u64,

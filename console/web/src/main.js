@@ -40,6 +40,7 @@ const headImuEnabled = () => info?.head_imu_enabled !== false;
 let token = '', lastImuKey = '', lastGood = 0, responseSequence = 0, lastAuxSequence = -1;
 let auxValid = false;
 let lowVoltageActive = false;
+let lastLowVoltageAlertAt = -Infinity;
 let connectionError = '';
 let unavailableSampleShown = false;
 let stateRequestPending = false, stateRequestStarted = 0;
@@ -946,7 +947,11 @@ function renderState() {
   const voltageAlert = $('low-voltage-alert');
   if (!connectionError && lowVoltage) {
     const warning = lowVoltageWarning(lowVoltage);
-    if (warning && !lowVoltageActive) voltageAlert.showModal();
+    const now = performance.now();
+    if (warning && !voltageAlert.open && now - lastLowVoltageAlertAt >= 30_000) {
+      voltageAlert.showModal();
+      lastLowVoltageAlertAt = now;
+    }
     if (!warning && voltageAlert.open) voltageAlert.close();
     lowVoltageActive = warning;
   }

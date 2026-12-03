@@ -353,7 +353,7 @@ enum ServerMessage {
 }
 
 enum SettingsSave {
-    Page(u64, settings::Settings),
+    Page(u64, settings::Settings, Option<settings::VisionSettings>),
     Head(u64, settings::HeadTrackingSettings),
     Coordinated(u64, settings::TrackingScope, settings::CoordinatedTrackingSettings),
     Phases(u64, settings::TrackingScope, settings::TrackingPhaseSettings),

@@ -86,14 +86,17 @@ pub(super) async fn leave_studio_workspace(session: u64, request_id: u64, return
     }
 }
 
-pub(super) async fn dispatch_save_settings(request_id: u64, requested: settings::Settings, state: &AppState) -> ServerMessage {
+pub(super) async fn dispatch_save_settings(
+    request_id: u64, requested: settings::Settings, vision_base: Option<settings::VisionSettings>,
+    state: &AppState,
+) -> ServerMessage {
     let error = |reason| ServerMessage::SettingsResult {request_id, accepted: false, reason: Some(reason)};
     if !requested.valid() {
         return error("页面参数无效，未保存".into());
     }
     let mut guard = state.settings.lock().await;
     let mut pending = guard.clone();
-    match tokio::task::spawn_blocking(move || pending.save(requested).map(|()| pending)).await {
+    match tokio::task::spawn_blocking(move || pending.save(requested, vision_base).map(|()| pending)).await {
         Ok(Ok(saved)) => {
             *guard = saved;
             ServerMessage::SettingsResult {request_id, accepted: true, reason: None}
@@ -220,6 +223,14 @@ pub(super) async fn dispatch_maze(session: u64, params: proto::MazeParams, state
 }
 
 pub(super) async fn dispatch_motion_tracking(session: u64, mut params: proto::MotionTrackingParams, state: &AppState) -> ServerMessage {
+    if params.action == proto::MotionTrackingAction::Start
+        && params.line_speed.is_some() && params.initial_pitch.is_none()
+    {
+        params.initial_pitch = Some(state.settings.lock().await.value.as_ref()
+            .and_then(|settings| settings.vision.as_ref())
+            .and_then(|vision| vision.line_pitch)
+            .unwrap_or(duck_control::hx::PHYSICAL_HOME_ENCODER_TARGETS[6]));
+    }
     let response = |accepted, reason| ServerMessage::MotionTrackingResult { action: params.action, accepted, reason };
     if !params.valid() {
         return response(false, Some("目标坐标或 PID 参数无效".into()));
