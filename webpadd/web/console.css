@@ -1661,6 +1661,7 @@ html[data-debug-mode="on"] body[data-console-page="control"] .stick-panel .stick
 .stick-panel .pad[data-stick="right"] .axis.right::before { content: "→"; }
 
 .control-panel .accessory-controls { grid-template-columns: minmax(0, 1fr); }
+html:not([data-debug-mode="on"]) .mouth-audio-controls { display: none; }
 .mouth-audio-controls {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
