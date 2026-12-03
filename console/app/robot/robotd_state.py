@@ -164,7 +164,6 @@ class RobotdController:
         self.stop = threading.Event()
         self.stream_suspended = threading.Event()
         self.devices_enabled = threading.Event()
-        self.devices_refresh = threading.Event()
         self.devices_generation = 0
         self.connection = None
         self.devices_connection = None
@@ -465,31 +464,22 @@ class RobotdController:
                 self.devices_enabled.set()
             else:
                 self.devices_enabled.clear()
-                self.devices_refresh.clear()
                 if self.devices_connection is not None:
                     try:
                         self.devices_connection.shutdown(socket.SHUT_RDWR)
                     except OSError as error:
                         logging.debug("设备状态订阅已关闭：%s", error)
 
-    def refresh_devices(self):
-        if self.devices_enabled.is_set():
-            self.devices_refresh.set()
-
     def receive(self, connection, devices=False, generation=None):
         params = dict(hz=self.hz)
         if devices:
             params["devices"] = True
-            self.devices_refresh.clear()
         request = (json.dumps(dict(jsonrpc="2.0", id=1, method="robot.subscribe",
                                    params=params)) + "\n").encode()
         connection.sendall(request)
         pending = bytearray()
         last_received = time.monotonic()
         while not self.stop.is_set() and (not devices or self.devices_enabled.is_set()):
-            if devices and self.devices_refresh.is_set():
-                self.devices_refresh.clear()
-                connection.sendall(request)
             try:
                 data = connection.recv(65536)
             except socket.timeout:

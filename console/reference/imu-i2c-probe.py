@@ -4,15 +4,10 @@
 import ctypes
 import math
 import os
-import time
 
 
 I2C_RDWR = 0x0707
 I2C_M_RD = 0x0001
-WHO_AM_I = 0x00
-EXPECTED_ID = 0x05
-ACCEL_DATA = 0x35
-ADDRESSES = (0x6A, 0x6B)
 
 
 class I2cMsg(ctypes.Structure):
@@ -61,21 +56,6 @@ class I2cDevice:
 
     def write(self, register, value):
         self.transfer((register, value))
-
-
-
-
-
-
-def configure(device):
-    # Same +/-2 g and +/-256 dps, 1 kHz profile as the project's MCU driver.
-    for register, value in ((0x02, 0x40), (0x03, 0x03), (0x04, 0x43),
-                            (0x05, 0x00), (0x06, 0x11), (0x07, 0x00),
-                            (0x08, 0x03)):
-        device.write(register, value)
-    if device.read(0x08)[0] != 0x03:
-        raise RuntimeError("CTRL7 readback failed; accel/gyro not enabled")
-    time.sleep(0.05)
 
 
 def multiply(a, b):

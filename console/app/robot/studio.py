@@ -93,16 +93,12 @@ class StudioController:
     full_servo_range = False
 
     def __init__(self, path, hz, controller_factory, lease_factory=MaintenanceLease, demo=False,
-                 status_hardware_factory=None, *, tof_enabled=True):
+                 *, tof_enabled=True):
         self.path, self.hz = str(path), hz
         self.controller_factory, self.lease_factory = controller_factory, lease_factory
         self.demo = demo
         self.observer = RobotdController(path, hz, include_details=True, tof_enabled=tof_enabled)
         self.status_viewers = {}
-        self.status_hardware_factory = status_hardware_factory
-        self.status_lease = None
-        self.status_error = None
-        self.status_retry_at = 0.0
         self.client_workspaces = {}
         self.manual_page_guard = ManualPageGuard(path)
         self.manual_guard_error = None
@@ -1033,12 +1029,10 @@ class StudioController:
                     try:
                         self._set_status_viewer(client, False)
                     except (OSError, RuntimeError, TimeoutError, ValueError) as error:
-                        self.status_error = str(error)
                         logging.error("设备状态采集停止失败：%s", error)
                 try:
                     self._sync_status()
                 except (OSError, RuntimeError, TimeoutError, ValueError) as error:
-                    self.status_error = str(error)
                     logging.error("设备状态串口交接失败：%s", error)
                 self.client_workspaces = {client: entry for client, entry in self.client_workspaces.items()
                                           if client == self.rest_transition_client or now - entry[1] <= CLIENT_TIMEOUT}

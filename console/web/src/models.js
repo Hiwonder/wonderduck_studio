@@ -61,6 +61,9 @@ export function createModelControls({ request, requestHeaders, refreshSession, c
     element('custom').disabled = busy || !supportsCustom || !supportsUpdates();
     element('file').disabled = selectionSlot === 'custom' ? element('custom').disabled : element('choose').disabled;
     element('apply').disabled = busy || !supportsUpdates() || !pending.length;
+    for (const button of element('pending-items').querySelectorAll('button')) {
+      button.disabled = busy || !supportsUpdates();
+    }
     element('apply').querySelector('span').textContent = operation === 'pending' ? '更新中' : '应用更新';
     element('filename').hidden = operation !== 'stage';
     element('restore').disabled = busy || !supportsUpdates() || !canRestore(model);
@@ -86,7 +89,12 @@ export function createModelControls({ request, requestHeaders, refreshSession, c
       const filename = document.createElement('span');
       filename.setAttribute('data-i18n-skip', '');
       filename.textContent = item.name;
-      row.append(label, document.createElement('br'), filename);
+      const discard = document.createElement('button');
+      discard.type = 'button';
+      discard.className = 'secondary';
+      discard.textContent = '取消暂存';
+      discard.addEventListener('click', () => discardPending(item));
+      row.append(label, document.createElement('br'), filename, ' ', discard);
       return row;
     });
     element('pending-items').replaceChildren(...rows);
@@ -348,6 +356,25 @@ export function createModelControls({ request, requestHeaders, refreshSession, c
     return confirmed ? Object.fromEntries(updates
       .filter((_, index) => switches[index].checked)
       .map(({ slot, sha256, current_sha256 }) => [slot, { sha256, current_sha256 }])) : null;
+  }
+
+  async function discardPending(item) {
+    if (!active || loading || operation || !supportsUpdates() || onlineStarting || onlineJob?.state === 'running') return;
+    const requestGeneration = generation;
+    operation = 'discard';
+    ++readSequence;
+    updateControls();
+    try {
+      const result = await writeModel('/api/models/discard-pending', { slot: item.id, sha256: item.sha256 });
+      if (result?.status !== 'discarded' || result.id !== item.id) throw incompleteResult();
+      if (current(requestGeneration)) renderPending(pending.filter(entry => entry !== item));
+    } catch (error) {
+      if (current(requestGeneration)) toast(error.message, true);
+    } finally {
+      operation = '';
+      if (active) { refresh(); scheduleOnlinePoll(0); }
+      else updateControls();
+    }
   }
 
   async function applyPending() {

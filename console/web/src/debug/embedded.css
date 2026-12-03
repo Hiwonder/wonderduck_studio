@@ -1,9 +1,6 @@
 html,body{width:100%;height:100%;margin:0;background:transparent}
 body{display:block;overflow:auto}
-body>.sidebar,body>#sidebar-scrim,.viewer-section,.chart-section,#imu-comparison{display:none!important}
 main{width:100%;max-width:none;height:100%;margin:0;padding:0}
-#monitor,.telemetry-layout,.inspection-section{height:100%;min-height:0}
-.telemetry-layout{display:block}
 .inspection-layout{height:100%;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:12px}
 .servo-section,#parameters{min-height:0}
 .inspection-layout .servo-section{display:grid;grid-template-rows:44px minmax(0,1fr) 48px 160px}
@@ -41,7 +38,7 @@ html[data-theme=dark] .servo-table tr:hover,html[data-theme=dark] .parameter-tab
 html[data-theme=dark] .parameter-table tr.selected,html[data-theme=dark] .parameter-table tr.selected:hover{background:#376d59;color:#f1f7f3}
 html[data-theme=dark] #parameter-value{color:#dcebe1}
 @media(max-width:700px){
-  main,#monitor,.telemetry-layout,.inspection-section,.inspection-layout{height:auto}
+  .inspection-layout{height:auto}
   .inspection-layout{grid-template-columns:minmax(0,1fr)}
   .inspection-layout .servo-section,.inspection-layout #parameters{display:block}
   .servo-table-wrap{max-height:440px}

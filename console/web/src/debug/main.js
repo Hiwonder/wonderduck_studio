@@ -1,16 +1,13 @@
-import { createIcons, Bot, PowerOff,
-  RotateCcw, Download, RefreshCw,
-  Save, Pencil, Menu, PanelLeftClose, Crosshair, House, FolderOpen } from 'lucide';
+import { createIcons, PowerOff, Download, RefreshCw, Save, Pencil, Crosshair, House, FolderOpen } from 'lucide';
 import { createLinkedTarget } from '../linked-target.js';
 import { createLiveParameter } from './live-parameter.js';
-import { imuFresh, sampleFresh, servoStatus } from './state-status.js';
+import { SERVO_STATUS_MAX_AGE_MS, sampleFresh, servoStatus } from '../state-status.js';
 import './style.css';
 import '../font.css';
 import '../theme.css';
 import './embedded.css';
 import '../notifications.css';
 import '../interaction.css';
-import { createCalibrationControls } from '../calibration-controls.js';
 import { createParameterSave } from '../parameter-save.js';
 import { createServoControls } from '../servo-controls.js';
 import { createReleaseConfirmation } from '../release-confirm.js';
@@ -50,8 +47,7 @@ const compactParameterAddresses = new Set([
 ]);
 const fmt = (n, digits = 1) => Number.isFinite(n) ? n.toFixed(digits) : '--';
 const iconsRefresh = () => {
-  createIcons({ icons: { Bot, PowerOff, RotateCcw, Download, RefreshCw, Save, Pencil, Menu, PanelLeftClose,
-    Crosshair, House, FolderOpen }, attrs: { 'stroke-width': 1.8 } });
+  createIcons({ icons: { PowerOff, Download, RefreshCw, Save, Pencil, Crosshair, House, FolderOpen }, attrs: { 'stroke-width': 1.8 } });
   document.querySelectorAll('svg[data-lucide]').forEach(icon => icon.removeAttribute('data-lucide'));
 };
 iconsRefresh();
@@ -75,21 +71,6 @@ const reportEmbeddedSize = () => {
 };
 new ResizeObserver(reportEmbeddedSize).observe(document.querySelector('.inspection-layout'));
 window.addEventListener('resize', reportEmbeddedSize);
-
-function setSidebarOpen(open) {
-  document.body.classList.toggle('sidebar-open', open);
-  $('sidebar-scrim').hidden = !open;
-  $('sidebar-toggle').setAttribute('aria-expanded', String(open));
-  const label = open ? '收起侧边栏' : '展开侧边栏';
-  $('sidebar-toggle').title = label;
-  $('sidebar-toggle').setAttribute('aria-label', label);
-  $('sidebar-toggle').innerHTML = `<i data-lucide="${open ? 'panel-left-close' : 'menu'}"></i>`;
-  iconsRefresh();
-}
-$('sidebar-toggle').addEventListener('click', () => setSidebarOpen(!document.body.classList.contains('sidebar-open')));
-$('sidebar-scrim').addEventListener('click', () => setSidebarOpen(false));
-document.addEventListener('keydown', event => { if (event.key === 'Escape') setSidebarOpen(false); });
-window.matchMedia('(max-width:720px)').addEventListener('change', () => setSidebarOpen(false));
 
 const showNotification = createNotifications($('toast'));
 let forwardedNotice = null;
@@ -122,7 +103,7 @@ async function request(path, body) {
     method: body ? 'POST' : 'GET',
     headers: requestHeaders(),
     body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(path === 'camera/offer' ? 14000 : 6500), cache: 'no-store',
+    signal: AbortSignal.timeout(6500), cache: 'no-store',
   });
   const data = await response.json();
   if (!response.ok) {
@@ -145,7 +126,7 @@ function refreshSession() {
       info = updated;
       token = updated.token;
       if (updated.studio_language?.configured) setLanguage(updated.studio_language.language);
-      applyMode();
+      if (info.readonly) sliderTargets.clear();
       makeServoRows();
       selectServo(updated.joints.some(joint => joint.id === selected) ? selected : updated.joints[0].id);
     }).finally(() => { sessionRefresh = null; });
@@ -531,7 +512,7 @@ function renderServos() {
   if (info?.readonly) syncTarget();
   for (const row of $('servo-rows').children) {
     const servo = state?.servos?.find(s => s.id === Number(row.dataset.id));
-    const presentation = servoStatus(servo, state, sampleElapsed(), connectionError);
+    const presentation = servoStatus(servo, state, sampleElapsed(), connectionError, SERVO_STATUS_MAX_AGE_MS);
     const { valid } = presentation;
     const held = !presentation.fresh && row.children[2].textContent !== '' && row.children[2].textContent !== '--';
     row.classList.toggle('historical', held);
@@ -753,121 +734,16 @@ function download(name, blob) {
 }
 handle('export-params', () => download(`servo-${parameterId}-${Date.now()}.json`, new Blob([JSON.stringify(parameters, null, 2)], { type: 'application/json' })));
 
-function quaternionAngles(q) {
-  const [w, x, y, z] = q;
-  return [Math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y)),
-    Math.asin(Math.max(-1, Math.min(1, 2 * (w * y - z * x)))),
-    Math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))].map(v => v * 180 / Math.PI);
-}
-
-function validQuaternion(q) { return Array.isArray(q) && q.length === 4 && q.every(Number.isFinite) && Math.abs(Math.hypot(...q) - 1) < .05; }
-
-function fmtVector(values, digits = 3) {
-  return Array.isArray(values) && values.length === 3 && values.every(Number.isFinite)
-    ? values.map(value => fmt(value, digits)).join(', ') : '--';
-}
-
-function renderImuComparison() {
-  const visible = state.imu_source === 'compare';
-  $('imu-comparison').hidden = !visible;
-  if (!visible) return;
-  const sources = state.imu_sources || {};
-  for (const [key, label] of [['id200', 'id200'], ['i2c', 'i2c']]) {
-    const imu = sources[key] || {};
-    const hasValues = stateFresh() && validQuaternion(imu.quaternion_wxyz);
-    const angles = hasValues ? quaternionAngles(imu.quaternion_wxyz) : null;
-    $(`compare-${label}-rpy`).textContent = angles ? fmtVector(angles, 2) : '--';
-    $(`compare-${label}-gyro`).textContent = hasValues ? fmtVector(imu.gyro_rad_s) : '--';
-    $(`compare-${label}-gravity`).textContent = hasValues ? fmtVector(imu.gravity) : '--';
-    $(`compare-${label}-quaternion`).textContent = hasValues
-      ? `[${imu.quaternion_wxyz.map(value => fmt(value, 4)).join(', ')}]` : '--';
-    $(`compare-${label}-status`).textContent = imu.valid ? '有效' : (imu.error || '未就绪');
-  }
-  const delta = state.imu_comparison;
-  $('imu-compare-delta').textContent = Number.isFinite(delta?.orientation_delta_deg)
-    ? `${delta.valid ? '两路有效数据差值' : '当前解码值差异（至少一路未就绪）'}：重力方向差 ${fmt(delta.gravity_angle_deg, 2)}° · 角速度差 ${fmt(delta.gyro_delta_rad_s, 3)} rad/s · 重力向量差 ${fmt(delta.gravity_delta, 3)} · 完整姿态差（含航向）${fmt(delta.orientation_delta_deg, 2)}° · 读取间隔 ${fmt(delta.read_offset_ms, 2)} ms。六轴融合的两路航向零点独立。`
-    : `差值待两路有效 · 主机读取窗口间隔 ${fmt(delta?.read_offset_ms, 2)} ms`;
-}
-
-const calibrationControls = createCalibrationControls({ request, confirmAction, toast });
-
 function renderState() {
   if (state.joints.length !== info.joints.length || state.joints.some((joint, index) => joint.id !== info.joints[index].id)) {
     info.joints = state.joints;
     makeServoRows();
   }
-  calibrationControls.render(state.calibration, info?.demo, state.imu_source);
-  $('imu-source').value = state.imu_source || info.imu_source || 'id200';
-  const fresh = stateFresh();
-  const valid = imuFresh(state.imu, state, sampleElapsed(), connectionError) && validQuaternion(state.imu.quaternion_wxyz);
-  const servoKinds = fresh ? state.servos.map(servo => servoStatus(servo, state, sampleElapsed(), connectionError).kind) : [];
-  const faults = servoKinds.includes('fault');
-  const communication = servoKinds.includes('communication');
-  const timeout = servoKinds.includes('timeout');
-  const missing = servoKinds.filter(kind => kind === 'offline').length;
-  const invalid = servoKinds.includes('invalid');
-  const unavailableSample = connectionError ? 'disconnected' : state.calibration?.active ? null
-    : !state.online ? 'acquisition_error' : !fresh ? 'stale' : null;
-  unavailableSampleShown = unavailableSample !== null;
-  $('connection').textContent = unavailableSample ? { disconnected: '连接中断', acquisition_error: '采集异常', stale: '数据过期' }[unavailableSample]
-    : state.calibration?.active ? '标定中 · 采集暂停'
-    : faults ? '舵机故障' : communication ? '总线通信异常' : timeout ? '舵机读取超时'
-      : missing === info.joints.length ? '舵机未连接' : missing ? '部分舵机未连接'
-      : invalid ? '舵机数据异常' : (info.readonly ? 'robotd · 只读' : info.demo ? '演示连接' : '设备在线');
-  $('connection').title = connectionError || state.error || '';
-  $('status-dot').className = `dot ${fresh && !faults && !communication && !timeout && !missing && !invalid ? 'live' : 'error'}`;
-  $('pose-status').textContent = state.calibration?.active ? '标定中'
-    : state.imu_source === 'compare' ? (state.imu_comparison?.valid ? '双路有效' : '对比中')
-      : valid ? '实时' : 'IMU 无效';
-  $('pose-status').title = state.imu_source === 'compare'
-    ? [state.imu_sources?.id200?.error, state.imu_sources?.i2c?.error].filter(Boolean).join('；')
-    : state.imu?.error || state.error || '';
-  const angles = valid ? quaternionAngles(state.imu.quaternion_wxyz) : [null, null, null];
-  const heldAngles = !fresh && $('curve-roll').textContent !== '--';
-  $('chart').closest('.chart-layout').classList.toggle('historical', heldAngles);
-  if (info.tof_enabled !== false) {
-    const tof = state.tof;
-    const tofCurrent = !connectionError && tof?.valid && tof.age_ms + sampleElapsed() <= 1500;
-    const tofText = String(tofCurrent ? tof.distance_mm : '--');
-    if ($('tof-distance').firstChild.nodeValue !== tofText) $('tof-distance').firstChild.nodeValue = tofText;
-    $('tof-reading').title = tof?.error || (tof?.valid ? `数据年龄 ${tof.age_ms} ms` : '等待TOF数据');
-  }
-  for (const [index, id] of ['roll', 'pitch', 'yaw'].entries()) {
-    if (!heldAngles) {
-      const text = fmt(angles[index]);
-      const curve = $(`curve-${id}`);
-      const label = valid ? `${text}°` : '--';
-      if (curve.textContent !== label) curve.textContent = label;
-    }
-  }
-  $('servo-count').textContent = `${fresh ? state.servos.filter(s => s.valid).length : 0} / ${info.joints.length}`; $('overview-count').textContent = info.joints.length;
-  $('bus-rate').textContent = `${state.hz} Hz`;
-  $('read-time').textContent = info.readonly ? '复用 robotd' : `${fmt(state.read_ms)} ms`;
-  $('failures').textContent = state.failures;
-  $('gyro-calibration').textContent = info.readonly ? '跟随 robotd；校准状态未发布' : state.imu_source === 'compare' ? '双路对比'
-    : state.imu_source === 'i2c' ? (state.imu?.valid ? 'I2C 模块输出' : 'I2C 无效')
-      : state.imu?.gyro_calibrated ? 'MCU 零偏就绪' : 'MCU 未就绪';
-  renderImuComparison();
+  unavailableSampleShown = !stateFresh();
+  $('overview-count').textContent = info.joints.length;
   renderServos();
   updateControls();
 }
-
-$('imu-source').addEventListener('change', async event => {
-  const desired = event.target.value;
-  const previous = state?.imu_source || info?.imu_source || 'id200';
-  event.target.disabled = true;
-  try {
-    const result = await request('command', { action: 'set_imu_source', source: desired });
-    if (state) state.imu_source = result.imu_source;
-    event.target.value = result.imu_source;
-    toast(`IMU 来源已切换：${result.imu_source === 'id200' ? 'ID200' : result.imu_source === 'i2c' ? 'I2C5' : '双路对比'}`);
-  } catch (error) {
-    event.target.value = previous;
-    toast(error.message, true);
-  } finally {
-    event.target.disabled = !!info?.readonly;
-  }
-});
 
 async function poll() {
   const started = performance.now();
@@ -885,8 +761,6 @@ async function poll() {
     connectionError = e.message;
     if (state) renderState();
     unavailableSampleShown = true;
-    $('connection').textContent = '连接中断'; $('status-dot').className = 'dot error';
-    $('pose-status').textContent = '数据已停止';
     setArmed(false); nextControlAttempt = 0; updateControls();
   } finally {
     const period = info?.studio ? 1000 / info.hz : 20;
@@ -902,31 +776,12 @@ function highlightSelectedJoint() {
   window.parent.postMessage({ type: 'studio-servo-selected', id: selected }, location.origin);
 }
 
-function applyMode() {
-  if (info.readonly && !$('imu-source').querySelector('[value="robotd"]')) {
-    const option = document.createElement('option');
-    option.value = 'robotd'; option.textContent = '跟随 robotd（只读）';
-    $('imu-source').append(option);
-  }
-  $('imu-source').value = info.imu_source;
-  $('imu-source').disabled = !!info.readonly;
-  if (info.readonly) calibrationControls.render({}, false, 'robotd');
-  if (info.readonly) sliderTargets.clear();
-  $('demo-badge').hidden = !info.demo;
-  const tofEnabled = info.tof_enabled !== false;
-  $('tof-reading').hidden = !tofEnabled;
-  $('footer-state').textContent = info.readonly
-    ? (tofEnabled ? 'robotd · 只读订阅 · 相机 / TOF 独立采集' : 'robotd · 只读订阅')
-    : info.demo ? 'DEMO · 模拟设备' : 'HX · UART8 · 1 Mbps';
-}
-
 async function init() {
   try {
     info = await request('info'); token = info.token;
     if (info.studio_language?.configured) setLanguage(info.studio_language.language);
-    applyMode();
     parameterAddress = info.registers.find(r => r.writable)?.address ?? 5;
     makeServoRows(); selectServo(20); updateParameterEditor(); await renewControl(); poll();
-  } catch (e) { $('connection').textContent = '服务不可用'; toast(e.message, true); setTimeout(init, 3000); }
+  } catch (e) { toast(e.message, true); setTimeout(init, 3000); }
 }
 init();

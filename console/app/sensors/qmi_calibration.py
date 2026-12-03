@@ -129,9 +129,8 @@ def _gyro_statistics(samples):
 class HeadCalibration:
     """Consume validated samples from the single QMI worker; never open I2C."""
 
-    def __init__(self, hz, store=None, *, warmup_seconds=WARMUP_SECONDS,
+    def __init__(self, *, store=None, warmup_seconds=WARMUP_SECONDS,
                  measurement_seconds=MEASUREMENT_SECONDS, verification_seconds=VERIFICATION_SECONDS):
-        self.hz = hz
         self.store = store or ProfileStore()
         self.warmup_seconds = warmup_seconds
         self.measurement_seconds = measurement_seconds

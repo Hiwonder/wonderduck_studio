@@ -53,6 +53,13 @@ pub(super) async fn status_stream_worker(socket: PathBuf, status_tx: watch::Send
             status.robotd_connected = false;
             status.connection_error = Some(reason);
             status.skills.clear();
+            status.policy_unavailable = None;
+            status.policy = None;
+            status.imu_gyro = None;
+            status.imu_quat = None;
+            status.current_velocity = None;
+            status.fallen = None;
+            status.limp = None;
             status.loop_hz = None;
             status.loop_missed = None;
             status.bus_read_timeouts = None;
@@ -180,15 +187,6 @@ pub(super) async fn run_status_stream(
     let (read, mut write) = stream.into_split();
     let mut reader = BufReader::new(read);
 
-    let generation = status_tx.borrow().mode_generation;
-    let mode: proto::ModeResult =
-        send_request(&mut reader, &mut write, 10_001, &proto::Call::RobotMode).await?;
-    status_tx.send_modify(|status| {
-        if status.mode_generation == generation {
-            status.last_robot_mode = Some(mode.mode);
-            status.mode_generation += 1;
-        }
-    });
     let subscription: proto::SubscribeResult = send_request(
         &mut reader,
         &mut write,
@@ -272,7 +270,7 @@ pub(super) async fn health_worker(socket: PathBuf, status_tx: watch::Sender<Brow
                 }
                 status_tx.send_modify(|status| {
                     update_status_from_health(status, &health);
-                    update_status_mode(status, mode.ok().map(|value| value.mode));
+                    status.robot_mode = mode.ok().map(|value| value.mode);
                 });
             }
             Err(error) => {
@@ -316,14 +314,6 @@ pub(super) fn update_status_from_health(status: &mut BrowserStatus, health: &pro
     status.bus_read_timeouts = health.bus.read_timeouts;
 }
 
-pub(super) fn update_status_mode(status: &mut BrowserStatus, mode: Option<String>) {
-    status.robot_mode = mode.clone();
-    if let Some(mode) = mode {
-        status.last_robot_mode = Some(mode);
-        status.mode_generation += 1;
-    }
-}
-
 pub(super) fn clear_status_health(status: &mut BrowserStatus) {
     status.wing_flap_enabled = false;
     status.healthy = None;
@@ -338,4 +328,46 @@ pub(super) fn clear_status_health(status: &mut BrowserStatus) {
     status.health_loop_hz = None;
     status.health_loop_missed = None;
     status.bus_read_timeouts = None;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::UnixListener;
+
+    #[tokio::test]
+    async fn state_subscription_connects_directly_and_clears_stale_samples_on_disconnect() {
+        let path = std::env::temp_dir().join(format!("wd-state-stream-{}.sock", std::process::id()));
+        let listener = UnixListener::bind(&path).unwrap();
+        let (tx, mut rx) = watch::channel(BrowserStatus {
+            policy: Some("walk".to_owned()),
+            imu_gyro: Some([1.0; 3]),
+            imu_quat: Some([1.0; 4]),
+            current_velocity: Some([0.1; 3]),
+            fallen: Some(false),
+            limp: Some(false),
+            ..Default::default()
+        });
+        let worker = tokio::spawn(status_stream_worker(path.clone(), tx));
+        let (stream, _) = listener.accept().await.unwrap();
+        std::fs::remove_file(path).unwrap();
+        let (read, mut write) = stream.into_split();
+        let mut request = String::new();
+        BufReader::new(read).read_line(&mut request).await.unwrap();
+        let request: serde_json::Value = serde_json::from_str(&request).unwrap();
+        assert_eq!(request["method"], proto::method::ROBOT_SUBSCRIBE);
+        let reply = serde_json::json!({
+            "jsonrpc": "2.0", "id": request["id"], "result": {"accepted": true},
+        });
+        write.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+        timeout(Duration::from_secs(2), rx.wait_for(|status| status.robotd_connected))
+            .await.unwrap().unwrap();
+        drop(write);
+        let disconnected = timeout(Duration::from_secs(2), rx.wait_for(|status| !status.robotd_connected))
+            .await.unwrap().unwrap();
+        assert!(disconnected.policy.is_none() && disconnected.current_velocity.is_none());
+        assert!(disconnected.imu_gyro.is_none() && disconnected.imu_quat.is_none());
+        assert!(disconnected.fallen.is_none() && disconnected.limp.is_none());
+        worker.abort();
+    }
 }

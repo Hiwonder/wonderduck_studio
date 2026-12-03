@@ -1,8 +1,7 @@
 //! `webpadd` is the lightweight LAN browser control surface.
 //!
-//! It is intentionally only an intent client: the browser can send normalized sticks and a small
-//! allowlist of actions, while `robotd` remains the only process that owns hardware and policy
-//! state.
+//! It sends browser control requests to `robotd` over IPC, serves device settings and audio,
+//! and runs vision detection on camera frames supplied by the media service.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -205,10 +204,6 @@ struct BrowserStatus {
     cpu_temp_c: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     robot_mode: Option<String>,
-    #[serde(skip)]
-    last_robot_mode: Option<String>,
-    #[serde(skip)]
-    mode_generation: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     policy: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -264,12 +259,6 @@ struct BrowserLowVoltage {
     low_for_ms: Option<u64>,
     warning_active: bool,
     triggered: bool,
-}
-
-impl BrowserStatus {
-    fn uses_roller(&self) -> bool {
-        self.last_robot_mode.as_deref() == Some("roller")
-    }
 }
 
 #[derive(Clone, Serialize)]
@@ -680,7 +669,7 @@ fn router(state: AppState, media_port: u16) -> Router {
         .route("/audio-recording", get(audio_record::get).delete(audio_record::delete))
         .route("/audio-recording/start", axum::routing::post(audio_record::start))
         .route("/audio-recording/stop", axum::routing::post(audio_record::stop))
-        .route("/voice-message", axum::routing::post(voice::post_message).layer(axum::extract::DefaultBodyLimit::disable()))
+        .route("/voice-message", axum::routing::post(voice::post_message).with_state(Arc::clone(&state.voice)))
         .route("/mouth-audio", get(mouth_audio::get).put(mouth_audio::set))
         .route("/mouth-audio.js", get(|| async { ([(axum::http::header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../web/mouth-audio.js")) }))
         .route("/mouth-audio/import", axum::routing::post(mouth_audio::import)
@@ -877,7 +866,6 @@ async fn control_loop(
         }
         let (actions, generation, owner, release) = {
             let mut control = state.control.lock().await;
-            control.roller = state.status.borrow().uses_roller();
             control.wing_flap_supported = state.status.borrow().wing_flap_enabled;
             let now = Instant::now();
             control.update_head_stick(&state.status.borrow(), now);

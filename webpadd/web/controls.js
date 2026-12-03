@@ -995,7 +995,7 @@ import { bindMotionInput } from './motion-input.js';
         if (page === 'target') {
           restoreHeadPosition(headPositionScope);
           applyHeadSettings(headSettingsDefaults);
-          if (coordinatedRun.active) sendCoordinated('update', vision.target, headPositionTarget);
+          if (coordinatedRun.active) sendCoordinated('update', headPositionTarget);
           queueSettings();
           flushSettings();
           queueHeadSettings();
@@ -1195,7 +1195,7 @@ import { bindMotionInput } from './motion-input.js';
           initial_pitch: pitch,
         };
       };
-      const sendCoordinated = (action, target = null, newPitch = null) => {
+      const sendCoordinated = (action, newPitch = null) => {
         const trackingCamera = vision.frameReady ? camera : null;
         const areaScale = camera ? (camera.width * camera.height) / personAreaReferencePixels : 1;
         const personFollow = document.body.dataset.consolePage === 'person';
@@ -1233,7 +1233,7 @@ import { bindMotionInput } from './motion-input.js';
           ...(pickup ? {...pickup, initial_pitch: action === 'start' ? pickup.initial_pitch : null, pickup_after: pickupAfter} : {}),
         });
       };
-      const updateCoordinated = () => { if (coordinatedRun.active) sendCoordinated('update', vision.target); };
+      const updateCoordinated = () => { if (coordinatedRun.active) sendCoordinated('update'); };
       const bindPidTabs = (tabSelector, paneSelector, tabKey, paneKey, onSelect = () => {}) => {
         const tabs = [...document.querySelectorAll(tabSelector)];
         const select = tab => {
@@ -1609,7 +1609,7 @@ import { bindMotionInput } from './motion-input.js';
         if (lineFollowing() && (lineRun.active || lineRun.pending)) {
           if (lineRun.active) sendTracking('update', null, headPositionTarget);
         } else if ((targetHeadOnly() || selectedPage === pages.person) && (coordinatedRun.active || coordinatedRun.pending)) {
-          if (coordinatedRun.active) sendCoordinated('update', vision.target, headPositionTarget);
+          if (coordinatedRun.active) sendCoordinated('update', headPositionTarget);
         } else {
           headPositionWanted = true;
           if (headPositionState === 'active') sendHeadPosition('update');
@@ -2704,7 +2704,7 @@ import { bindMotionInput } from './motion-input.js';
             if (owner.active) {
               const changedPitch = (targetHeadOnly() || selectedPage === pages.person)
                 && vision.startPitch !== headPositionTarget;
-              sendCoordinated('update', vision.target, changedPitch ? headPositionTarget : null);
+              sendCoordinated('update', changedPitch ? headPositionTarget : null);
             } else {
               owner.clearTimer();
               coordinatedOwner = null;

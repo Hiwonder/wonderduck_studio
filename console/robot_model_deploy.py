@@ -50,20 +50,6 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def add_robot_deployment_arguments(parser):
-    """Add the same optional robot destination to each model-fetch command."""
-    parser.add_argument("--deploy-robot", action="store_true",
-                        help="将通过本机校验的模型更新到实机对应槽位，后台停止时下次启动生效")
-    parser.add_argument("--robot-url", help="实机 Studio 地址；启用 --deploy-robot 时必须指定")
-
-    add_robot_ssh_user(parser)
-
-
-def add_robot_ssh_user(parser):
-    parser.add_argument("--robot-ssh-user", default="wonderduck",
-                        help="使用设备端接收程序时的 SSH 账号（默认 %(default)s）")
-
-
 def _base_url(value):
     try:
         parsed = urlsplit(value)
@@ -222,10 +208,6 @@ def _stage_robot_model(opener, base, headers, slot, blob, digest, filename):
           f"文件：{filename}\nSHA256：{digest}\n在 Studio 模型管理中点击「应用更新」后生效。", flush=True)
     return result
 
-def _local_receiver_path():
-    return Path(__file__).resolve().with_name("model_deploy.py")
-
-
 def _loopback(host):
     if host.lower() == "localhost":
         return True
@@ -238,7 +220,7 @@ def _loopback(host):
 def _receiver_command(base, slot, digest=None, filename=None, *, ssh_user="wonderduck"):
     host = urlsplit(base).hostname
     if _loopback(host):
-        receiver = _local_receiver_path()
+        receiver = Path(__file__).resolve().with_name("model_deploy.py")
         if not receiver.is_file():
             raise ModelDeploymentError(f"设备本机模型接收程序不存在：{receiver}")
         command = [sys.executable, str(receiver)]
@@ -417,7 +399,8 @@ def main():
     parser.add_argument("--stage-only", action="store_true",
                         help="仅暂存模型，保持实机运行状态，稍后在 Studio 批量应用")
     parser.add_argument("--robot-url", required=True, help="实机 Studio 地址")
-    add_robot_ssh_user(parser)
+    parser.add_argument("--robot-ssh-user", default="wonderduck",
+                        help="使用设备端接收程序时的 SSH 账号（默认 %(default)s）")
     args = parser.parse_args()
     args.deploy_robot = True
     try:

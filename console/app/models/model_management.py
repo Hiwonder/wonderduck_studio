@@ -181,9 +181,27 @@ class ModelManager:
                     default_sha256=default_sha, default_size=default_size, default_error=default_error,
                     is_default=is_default)
 
-    def list_models(self):
-        result = self._rpc("robot.managedModels", {})
-        enabled, models = self._loaded(result)
+    def list_models(self, *, finish_deletions=False):
+        pending = self._read_pending()
+        # Only Studio owns the queue. The standalone receiver also reads this
+        # listing from another process and must never mutate Studio's index.
+        reconcile = finish_deletions and any("deleting_sha256" in entry for entry in pending.values())
+        locked = reconcile and self.pending_lock.acquire(blocking=False)
+        try:
+            result = self._rpc("robot.managedModels", {})
+            enabled, models = self._loaded(result)
+            if locked and enabled and result.get("supports_custom_models") is True:
+                live = {model["id"] for model in models}
+                pending = self._read_pending()
+                for slot, entry in list(pending.items()):
+                    if "deleting_sha256" in entry and slot not in live:
+                        try:
+                            self._save_pending(pending, slot)
+                        except OSError as error:
+                            logging.warning("无法清理槽位 %s 的暂存模型：%s", slot, error)
+        finally:
+            if locked:
+                self.pending_lock.release()
         return dict(enabled=enabled, models=[self._describe(model) for model in models],
                     pending=self.list_pending(), supports_custom_models=result.get("supports_custom_models") is True)
 
@@ -210,7 +228,8 @@ class ModelManager:
                 for model in models if model["path"] and CUSTOM_MODEL_ID.fullmatch(model["id"])]
 
     def list_pending(self):
-        return [self._pending_summary(slot, entry) for slot, entry in self._read_pending().items()]
+        return [self._pending_summary(slot, entry) for slot, entry in self._read_pending().items()
+                if "deleting_sha256" not in entry]
 
     def _read_pending(self):
         try:
@@ -291,35 +310,56 @@ class ModelManager:
                 raise
             return dict(status="staged", model=self._pending_summary(slot, entry))
 
-    @contextmanager
-    def pending_batch(self, expected):
+    def discard_pending(self, slot, expected_sha256):
+        if not isinstance(slot, str) or not isinstance(expected_sha256, str):
+            raise ValueError("待更新列表已变化，请刷新后重试")
         with self._pending_operation():
             pending = self._read_pending()
-            if not pending:
-                raise ValueError("没有待应用的模型")
-            if expected != {slot: entry["sha256"] for slot, entry in pending.items()}:
+            entry = pending.get(slot)
+            if entry is None or "deleting_sha256" in entry or entry["sha256"] != expected_sha256:
                 raise ValueError("待更新列表已变化，请刷新后重试")
-            # Check that every upload still exists before acquiring motion control.
-            for slot, entry in pending.items():
-                if _file_details(self._pending_path(slot, entry)) != (entry["sha256"], entry["size"]):
-                    raise ValueError(f"槽位 {slot} 的暂存文件校验失败，请重新上传")
-            yield pending
+            self._save_pending(pending, slot)
+            return dict(id=slot, status="discarded")
 
-    def apply_pending(self, pending, before_apply):
-        items = []
-        for slot, entry in list(pending.items()):
-            before_apply()
-            try:
-                with self._pending_path(slot, entry).open("rb") as source:
-                    result = self.apply(slot, source, entry["size"], entry["name"],
-                                        before_apply=before_apply, expected_sha256=entry["sha256"],
-                                        allow_new_custom=True)
-            except ValueError as error:
-                items.append(dict(id=slot, status="failed", error=str(error)))
-            else:
-                self._save_pending(pending, slot)
-                items.append(dict(id=slot, status=result["status"]))
-        return items
+    def apply_pending(self, expected, model_operation):
+        with self._pending_operation():
+            pending = self._read_pending()
+            visible = {slot: entry for slot, entry in pending.items() if "deleting_sha256" not in entry}
+            if not visible:
+                raise ValueError("没有待应用的模型")
+            if expected != {slot: entry["sha256"] for slot, entry in visible.items()}:
+                raise ValueError("待更新列表已变化，请刷新后重试")
+            report = self._rpc("robot.managedModels", {})
+            enabled, models = self._loaded(report)
+            allow_custom = report.get("supports_custom_models") is True
+            items = {}
+            for slot, entry in visible.items():
+                try:
+                    if not enabled:
+                        raise ValueError("实机未启用策略模型")
+                    self._lookup(slot, models, allow_new_custom=allow_custom)
+                    if _file_details(self._pending_path(slot, entry)) != (entry["sha256"], entry["size"]):
+                        raise ValueError(f"槽位 {slot} 的暂存文件校验失败，请重新上传")
+                except (OSError, ValueError) as error:
+                    items[slot] = dict(id=slot, status="failed", error=str(error))
+            ready = [slot for slot in visible if slot not in items]
+            policy_restarted = None
+            if ready:
+                with model_operation() as (before_apply, policy_restarted):
+                    for slot in ready:
+                        entry = visible[slot]
+                        before_apply()
+                        try:
+                            with self._pending_path(slot, entry).open("rb") as source:
+                                result = self.apply(slot, source, entry["size"], entry["name"],
+                                                    before_apply=before_apply, expected_sha256=entry["sha256"],
+                                                    allow_new_custom=allow_custom)
+                        except ValueError as error:
+                            items[slot] = dict(id=slot, status="failed", error=str(error))
+                        else:
+                            self._save_pending(pending, slot)
+                            items[slot] = dict(id=slot, status=result["status"])
+            return dict(items=[items[slot] for slot in visible], policy_restarted=policy_restarted)
 
     @contextmanager
     def open_device_model(self, path):
@@ -539,7 +579,8 @@ class ModelManager:
         error = None
         while not stop.is_set() and time.monotonic() < deadline:
             try:
-                if self.sync_policy_entrypoints():
+                results = self.sync_policy_entrypoints()
+                if results and all(results.values()):
                     return
                 error = None
             except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -583,15 +624,34 @@ class ModelManager:
         if not isinstance(expected_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
             raise ValueError("模型 SHA-256 无效")
         with self._pending_operation():
-            with model_operation() as (before_apply, policy_restarted):
-                with self.lock:
-                    _, models = self._loaded()
-                    old = self._lookup(slot, models)
-                    if old["sha256"] != expected_sha256:
-                        raise ValueError("模型已变化，请刷新后重试")
-                    pending = self._read_pending()
-                    result = self._apply_candidate(old, None, "", before_apply)
-                    if slot in pending:
+            pending = self._read_pending()
+            replacement = pending.get(slot)
+            with self.lock:
+                _, models = self._loaded()
+                old = next((model for model in models if model["id"] == slot), None)
+                if old is None:
+                    # Only finish cleanup for this deletion. A later, explicitly
+                    # staged custom model with the same name belongs to its uploader.
+                    if replacement and replacement.get("deleting_sha256") == expected_sha256:
+                        self._save_pending(pending, slot)
+                    return dict(id=slot, status="deleted", policy_restarted=None)
+                if old["sha256"] != expected_sha256:
+                    raise ValueError("模型已变化，请刷新后重试")
+                with model_operation() as (before_apply, policy_restarted):
+                    if replacement is not None:
+                        # Persist the exclusion before the RPC can remove the slot.
+                        # A lost response or failed cleanup must never recreate it.
+                        pending[slot] = {**replacement, "deleting_sha256": expected_sha256}
+                        write_setting(self.pending_index, pending)
+                    try:
+                        result = self._apply_candidate(old, None, "", before_apply)
+                    except ValueError:
+                        # The controller definitively rejected this attempt.
+                        if replacement is not None:
+                            pending[slot] = {k: v for k, v in replacement.items() if k != "deleting_sha256"}
+                            write_setting(self.pending_index, pending)
+                        raise
+                    if replacement is not None:
                         self._save_pending(pending, slot)
             return {**result, "policy_restarted": policy_restarted}
 

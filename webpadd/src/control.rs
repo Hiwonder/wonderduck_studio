@@ -540,7 +540,6 @@ pub(super) struct ControlState {
     pub active: bool,
     pub armed: bool,
     pub connected: bool,
-    pub roller: bool,
     pub wing_flap_supported: bool,
     pub obstacle: Option<proto::ObstacleParams>,
     pub human_owner: Option<proto::HumanControlSource>,
@@ -592,7 +591,6 @@ impl Default for ControlState {
             armed: false,
             connected: false,
             wing_flap_supported: false,
-            roller: false,
             obstacle: None,
             human_owner: None,
             human_held: false,
@@ -1289,13 +1287,6 @@ pub(super) fn control_frame(control: &ControlState, now: Instant) -> Vec<proto::
     };
     let drive = &control.drive;
     let walk = |forward: f64, sideways: f64, yaw: f64| {
-        if control.roller {
-            return proto::Call::RobotMove(proto::MoveParams {
-                vx: forward * if forward >= 0.0 { 0.6 } else { 0.5 },
-                vy: 0.0,
-                vyaw: -yaw * 0.3,
-            });
-        }
         let lateral_speed = control.linear_speed.min(control.lateral_speed_max);
         proto::Call::RobotMove(proto::MoveParams {
             vx: PadDriveParams::scale(
