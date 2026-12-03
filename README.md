@@ -36,7 +36,7 @@
 | **Web Console (Studio)** | **[Hiwonder/wonderduck_studio](https://github.com/Hiwonder/wonderduck_studio)** *(this repo)* | Robot web console (`:8090`), 3D IMU viewer, servo calibration & ONNX model deployment |
 | **RL Training Stack** | **[Hiwonder/wonderduck_rl](https://github.com/Hiwonder/wonderduck_rl)** | MuJoCo Warp PPO training & ONNX policy export for direct upload into Studio |
 | **Hardware CAD & PCB** | **[Hiwonder/wonderduck_hardware](https://github.com/Hiwonder/wonderduck_hardware)** | Open-source 3D STL files and RK3566 / power board schematics |
-| **Online Simulator** | **[wonderrl.hiwonder.com](https://wonderrl.hiwonder.com/WonderDuck/Simulator/)** | Test ONNX policies in the browser ([China Mirror](https://wonderrl.hiwonder.com.cn/WonderDuck/Simulator/)) |
+| **Online Simulator** | **[wonderrl.hiwonder.com](https://wonderrl.hiwonder.com/WonderDuck/Simulator/)** | Quick browser try-out of built-in policies ([China Mirror](https://wonderrl.hiwonder.com.cn/WonderDuck/Simulator/)) |
 
 ---
 
