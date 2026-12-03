@@ -9,14 +9,6 @@ function csvFilename(name) {
   return /\.csv$/i.test(name) ? name : `${name}.csv`;
 }
 
-function saveLocalCsv(name, serialize) {
-  return saveLocalFile({
-    name: csvFilename(name),
-    type: csvPickerType,
-    load: async () => new Blob([(await serialize()).content], { type: 'text/csv;charset=utf-8' }).stream(),
-  });
-}
-
 function chooseDialog(dialog) {
   const form = dialog.querySelector('form');
   return new Promise(resolve => {
@@ -408,18 +400,33 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
     return (await request('action-document', { operation: 'load', name })).document;
   }
 
-  async function chooseLocation(title, local, robot) {
+  async function withLocationDialog(title, select) {
     if (choosing) return;
     choosing = true;
     $('action-location-title').textContent = title;
     try {
-      const option = await chooseDialog($('action-location'));
-      // The dialog resolves in the submit event so that local pickers retain user activation.
-      if (option === 'local') await local();
-      if (option === 'robot') await robot();
+      await select(() => chooseDialog($('action-location')));
     } finally {
       choosing = false;
     }
+  }
+
+  function chooseLocation(title, local, robot) {
+    return withLocationDialog(title, async choose => {
+      const option = await choose();
+      if (option === 'local') await local();
+      if (option === 'robot') await robot();
+    });
+  }
+
+  function saveCsv(title, name, serialize, robot) {
+    return withLocationDialog(title, async choose => {
+      const outcome = await saveLocalFile({
+        name: csvFilename(name), type: csvPickerType,
+        load: async () => new Blob([(await serialize()).content], { type: 'text/csv;charset=utf-8' }).stream(),
+      }, { title, choose });
+      if (outcome === 'robot') await robot();
+    });
   }
 
   async function chooseRobotFile(title, offsets = false, proposedName = null) {
@@ -536,8 +543,8 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
   on('action-save', () => {
     const document = makeDocument(), title = '保存动作';
     const proposed = $('action-name').value.trim() || '动作1';
-    return chooseLocation(title, () => saveLocalCsv(proposed, () =>
-      request('action-document', { operation: 'serialize', document })), async () => {
+    return saveCsv(title, proposed, () =>
+      request('action-document', { operation: 'serialize', document }), async () => {
       const name = await chooseRobotFile(title, false, proposed);
       if (!name) return;
       const result = await saveRobotFile({ operation: 'save', name, document });
@@ -562,8 +569,8 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
   on('offset-save', () => {
     if (!offsets) throw new Error('请先读取偏差');
     const title = '保存偏差', proposed = 'servo.offsets.csv', values = servoPanel.offsetValues();
-    return chooseLocation(title, () => saveLocalCsv(proposed, () =>
-      request('action-document', { operation: 'serialize_offsets', offsets: values })), async () => {
+    return saveCsv(title, proposed, () =>
+      request('action-document', { operation: 'serialize_offsets', offsets: values }), async () => {
       const name = await chooseRobotFile(title, true, proposed);
       if (!name) return;
       const result = await saveRobotFile({ operation: 'save_offsets', name, offsets: values });

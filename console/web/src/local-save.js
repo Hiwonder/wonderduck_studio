@@ -1,11 +1,11 @@
-async function saveWithHttps(options) {
+async function saveWithHttps(options, title) {
   const url = new URL('/save.html', location.href);
   url.protocol = 'https:';
   url.port = '9443';
   url.searchParams.set('lang', document.documentElement.lang === 'en' ? 'en' : 'zh');
   url.hash = location.origin;
   const popup = window.open(url, '_blank', 'popup,width=520,height=300');
-  if (!popup) return 'unsupported';
+  if (!popup) return 'blocked';
 
   let port, closed;
   try {
@@ -24,7 +24,7 @@ async function saveWithHttps(options) {
               const file = await new Response(await options.load()).blob();
               if (popup.closed || !options.isCurrent()) return resolve();
               port.postMessage(file);
-            } else if (data === 'saved' || data === 'unsupported') {
+            } else if (data === 'saved' || data === 'unsupported' || data === 'robot') {
               resolve(data);
             } else if (data === 'cancel') {
               resolve();
@@ -33,7 +33,7 @@ async function saveWithHttps(options) {
             }
           } catch (error) { reject(error); }
         };
-        port.postMessage({ suggestedName: options.name, types: [options.type] });
+        port.postMessage({ title, picker: { suggestedName: options.name, types: [options.type] } });
       }
       window.addEventListener('message', connected);
       closed = setInterval(() => {
@@ -67,8 +67,20 @@ async function showSaveLink({ name, load, isCurrent }) {
   }
 }
 
-export async function saveLocalFile({ name, type, load, isCurrent = () => true }) {
+export async function saveLocalFile({ name, type, load, isCurrent = () => true }, destination) {
   const options = { name, type, load, isCurrent };
+  if (!window.isSecureContext && location.protocol === 'http:' &&
+      typeof window.showSaveFilePicker !== 'function') {
+    // The local/robot choice belongs in the HTTPS window so the Local click itself
+    // opens the system picker, while unsaved frames stay in the original editor.
+    const result = await saveWithHttps(options, destination?.title);
+    if (result === 'unsupported') return isCurrent() ? showSaveLink(options) : undefined;
+    if (result !== 'blocked') return result;
+  }
+  if (destination) {
+    const choice = await destination.choose();
+    if (choice !== 'local') return choice;
+  }
   if (typeof window.showSaveFilePicker === 'function') {
     let handle;
     try {
@@ -88,11 +100,6 @@ export async function saveLocalFile({ name, type, load, isCurrent = () => true }
       }
       return 'saved';
     }
-  } else if (!window.isSecureContext && location.protocol === 'http:') {
-    // A LAN HTTP page cannot open a native picker. Keep the editor and unsaved frames
-    // in place and obtain the user's click in Studio's HTTPS window.
-    const result = await saveWithHttps(options);
-    if (result !== 'unsupported') return result;
   }
   if (isCurrent()) await showSaveLink(options);
 }
