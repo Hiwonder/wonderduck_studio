@@ -9,7 +9,11 @@ const STATE_FRAME_TIMEOUT: Duration = Duration::from_secs(1);
 pub(super) async fn policy_status_worker(socket: PathBuf, status_tx: watch::Sender<BrowserStatus>) {
     loop {
         if let Err(error) = run_policy_status_stream(&socket, &status_tx).await {
-            tracing::debug!(%error, "could not refresh rest and policy state");
+            if status_tx.borrow().motion_enabled.is_some() {
+                tracing::warn!(%error, "motion status unavailable");
+            } else {
+                tracing::debug!(%error, "could not refresh rest and policy state");
+            }
         }
         status_tx.send_modify(|status| {
             status.rest_phase = None;
@@ -53,6 +57,9 @@ pub(super) async fn status_stream_worker(socket: PathBuf, status_tx: watch::Send
             Ok(()) => "robotd status stream stopped".to_owned(),
             Err(error) => error,
         };
+        if status_tx.borrow().robotd_connected {
+            tracing::warn!(%reason, "robot telemetry interrupted");
+        }
         status_tx.send_modify(|status| {
             status.robotd_connected = false;
             status.connection_error = Some(reason);
@@ -362,7 +369,12 @@ mod tests {
     async fn only_state_frames_keep_a_subscription_ready_and_reconnect_restores_it() {
         let path = std::env::temp_dir().join(format!("wd-state-stream-{}.sock", std::process::id()));
         let listener = UnixListener::bind(&path).unwrap();
-        let (tx, mut rx) = watch::channel(BrowserStatus::default());
+        let (tx, mut rx) = watch::channel(BrowserStatus {
+            rest_phase: Some(proto::RestPhase::Idle),
+            motion_enabled: Some(true),
+            motion_homed: Some(true),
+            ..Default::default()
+        });
         let worker = tokio::spawn(status_stream_worker(path.clone(), tx));
         let mut write = accept_subscription(&listener).await;
         let state = serde_json::json!({"jsonrpc":"2.0","method":"robot.state","params":{
@@ -388,6 +400,9 @@ mod tests {
             let stale = timeout(Duration::from_secs(2), rx.wait_for(|s| !s.robotd_connected)).await.unwrap().unwrap();
             assert!(stale.connection_error.as_deref().unwrap().contains("timed out"));
             assert!(stale.imu_gyro.is_none() && stale.imu_quat.is_none() && stale.policy.is_none());
+            assert_eq!(stale.rest_phase, Some(proto::RestPhase::Idle));
+            assert_eq!(stale.motion_enabled, Some(true));
+            assert_eq!(stale.motion_homed, Some(true));
         }
         noise.abort();
         let mut write = accept_subscription(&listener).await;

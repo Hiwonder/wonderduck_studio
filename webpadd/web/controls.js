@@ -36,7 +36,7 @@ import { bindMotionInput } from './motion-input.js';
       const controlBusy = document.querySelector('#control-busy');
       const embeddedStudio = document.documentElement.dataset.studioEmbedded === 'true' && window.parent !== window;
       let studioActive = !embeddedStudio;
-      let driveControlReady = false;
+      let controlIpcConnected = false, driveControlReady = false;
       let restPhase = null, motionEnabled = null, motionHomed = null, powerSequence = 0;
       let powerPending = null, powerAcknowledged = false, powerRequestSequence = 0, powerTimer = null;
       let pendingFeatureStart = null;
@@ -451,7 +451,7 @@ import { bindMotionInput } from './motion-input.js';
         notice.title = text;
         notice.classList.toggle("error", error);
       };
-      const motionUnavailable = () => powerPending !== null || restPhase !== 'idle'
+      const motionUnavailable = () => !controlIpcConnected || powerPending !== null || restPhase !== 'idle'
         || motionEnabled !== true || motionHomed !== true;
       const headCenterUnavailable = () => motionUnavailable() || sticksBlocked() || mode === 'body_pose';
       function clearPowerRequest() {
@@ -471,7 +471,7 @@ import { bindMotionInput } from './motion-input.js';
         motionBlockedDialog.showModal();
       };
       const renderMotionPower = () => {
-        const connected = session.open && restPhase !== null;
+        const connected = session.open && controlIpcConnected && restPhase !== null;
         let label = '等待状态', icon = '#icon-moon';
         if (powerPending === 'rest' || restPhase === 'resting') label = '休息中';
         else if (powerPending === 'start') label = '启动中';
@@ -491,11 +491,11 @@ import { bindMotionInput } from './motion-input.js';
       const updatePowerState = status => {
         const wasAvailable = !motionUnavailable();
         const previousPhase = restPhase, previousPending = powerPending;
-        restPhase = status.robotd_connected === true ? status.rest_phase || null : null;
-        motionEnabled = status.robotd_connected === true && typeof status.motion_enabled === 'boolean'
-          ? status.motion_enabled : null;
-        motionHomed = status.robotd_connected === true && typeof status.motion_homed === 'boolean'
-          ? status.motion_homed : null;
+        // These fields come from the independent robot.policies request. The
+        // robot.state subscription can time out while control is still working.
+        restPhase = status.rest_phase ?? null;
+        motionEnabled = status.motion_enabled ?? null;
+        motionHomed = status.motion_homed ?? null;
         powerSequence = Number.isSafeInteger(status.power_status_sequence) ? status.power_status_sequence : 0;
         if (powerPending && powerAcknowledged && powerSequence > powerRequestSequence) {
           if (powerPending === 'rest' && ['resting', 'rested', 'failed'].includes(restPhase)) clearPowerRequest();
@@ -2060,6 +2060,7 @@ import { bindMotionInput } from './motion-input.js';
           targetHeadHome = null;
           if (headPositionScope === 'home') applyHeadPositionScope('home');
           robotConnected = false;
+          renderRobotConnection();
           renderControlStatus({});
           setStatusValue(motorStatus, '--');
           motorStatus.title = '';
@@ -2074,6 +2075,13 @@ import { bindMotionInput } from './motion-input.js';
       };
       const controlStatus = Object.fromEntries(['safety', 'service', 'health', 'motor', 'cpu', 'loop']
         .map(name => [name, document.querySelector(`#control-${name}`)]));
+      function renderRobotConnection() {
+        const delayed = controlIpcConnected && !robotConnected;
+        const tone = delayed ? 'warn' : controlIpcConnected ? 'good' : 'bad';
+        const unavailable = delayed ? '状态更新延迟' : '未连接';
+        setStatusValue(controlStatus.service, tone === 'good' ? '已连接' : unavailable, tone);
+        setStatusValue(robotdStatus, tone === 'good' ? '在线' : unavailable, tone);
+      }
       const cameraTof = document.querySelector('#camera-tof');
       const motorTemperature = (status, digits) => {
         if (status.robotd_connected !== true || !Number.isFinite(status.motor_temp_c)) return '--';
@@ -2104,7 +2112,6 @@ import { bindMotionInput } from './motion-input.js';
           : status.limp === true ? '卸力状态' : status.fallen === false ? '正常' : '--';
         setStatusValue(cameraTof, tofMessage(status));
         setStatusValue(controlStatus.safety, safety, safety === '正常' ? 'good' : safety === '--' ? '' : 'warn');
-        setStatusValue(controlStatus.service, connected ? '已连接' : '未连接', connected ? 'good' : 'bad');
         setStatusValue(controlStatus.health, health, health === '正常' ? 'good' : health === '等待数据' ? '' : health === '降级' ? 'warn' : 'bad');
         controlStatus.health.title = connected ? status.health_reason || '' : '';
         setStatusValue(controlStatus.motor, motorTemperature(status, 0));
@@ -2160,8 +2167,8 @@ import { bindMotionInput } from './motion-input.js';
           stopAllTracking(false);
           setNotice('机器人连接中断，视觉追踪已停止。', true);
         }
-        setStatusValue(robotdStatus, connected ? "在线" : "未连接", connected ? "good" : "bad");
-        setText(robotdSummary, connected ? "" : (status.connection_error || "等待机器人服务。"));
+        renderRobotConnection();
+        setText(robotdSummary, connected ? '' : controlIpcConnected ? '状态更新延迟' : '等待机器人服务。');
 
         if (typeof status.healthy === "boolean") {
           setStatusValue(healthStatus, status.healthy ? "正常" : "异常", status.healthy ? "good" : "bad");
@@ -2415,7 +2422,8 @@ import { bindMotionInput } from './motion-input.js';
       };
       const updateControls = (controls) => {
         const wasReady = driveControlReady;
-        driveControlReady = controls.human_connected === true && controls.armed === true;
+        controlIpcConnected = controls.human_connected === true;
+        driveControlReady = controlIpcConnected && controls.armed === true;
         const owner = Object.hasOwn(controls, 'control_owner') ? controls.control_owner : controls.human_owner;
         const previouslyOwned = ownsControl;
         const previouslyBlocked = otherController;
@@ -2427,6 +2435,8 @@ import { bindMotionInput } from './motion-input.js';
           keys.clear();
           zero();
         }
+        renderRobotConnection();
+        renderMotionPower();
         if (previouslyOwned && !ownsControl) {
           const running = lineRun.active || coordinatedRun.active || mazeRun.active;
           headPositionWanted = false;
@@ -2828,7 +2838,7 @@ import { bindMotionInput } from './motion-input.js';
         clearSkillSession();
         window.__visionControlToken = null;
         window.dispatchEvent(new Event('vision-control-token'));
-        driveControlReady = false;
+        controlIpcConnected = driveControlReady = false;
         clearPowerRequest();
         restPhase = motionEnabled = motionHomed = null;
         cancelFeatureStart();

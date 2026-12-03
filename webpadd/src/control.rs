@@ -904,6 +904,12 @@ impl ControlState {
         }
         let fresh = connected && self.fresh(now);
         if !fresh {
+            if connected && self.active && self.armed && self.human_held && !self.input.neutral()
+                && let Some(last_input) = self.last_input
+            {
+                tracing::warn!(session = ?self.owner, age_ms = now.saturating_duration_since(last_input).as_millis(),
+                    "browser motion input expired");
+            }
             if self.had_input && self.head_position.is_none() {
                 let lost = *self.lost_at.get_or_insert(now);
                 if !self.sit_queued && now.saturating_duration_since(lost) >= Duration::from_secs(1)

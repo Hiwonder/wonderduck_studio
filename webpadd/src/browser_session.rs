@@ -261,6 +261,7 @@ pub(super) async fn serve(
             peer.require_neutral();
         }
         if control.owner == Some(session) {
+            tracing::info!(session, "browser control session ended");
             control.owner_closing = true;
             control.active = false;
             control.last_input = None;

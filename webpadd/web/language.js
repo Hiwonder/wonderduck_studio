@@ -5,7 +5,7 @@ const STORAGE_KEY = 'wonderduck-ui-language';
 
 const ENGLISH = new Map(Object.entries({
   '设备控制侧栏': 'Device control sidebar', '控制台页面': 'Console pages', '运动控制': 'Motion control',
-  '目标追踪': 'Object tracking', '行人跟随': 'Person following', '避障行走': 'Obstacle avoidance',
+  '目标追踪': 'Object tracking', '行人跟随': 'Person following', '避障行走': 'Avoid Obstacles',
   '设备状态': 'Device status', '动作编辑': 'Action editor', '舵机调试': 'Servo tuning',
   'IMU 校准': 'IMU calibration', 'IMU 标定': 'IMU calibration', '模型管理': 'Model management',
   '网络管理': 'Network', '系统设置': 'Settings', '重启服务': 'Restart service', '关节卸力': 'Release joints',
@@ -180,6 +180,7 @@ const ENGLISH = new Map(Object.entries({
   '前后或横移方向 ±20° 内，仅输出对应主轴分量。': 'Within ±20° of an axis, movement stays on that axis.',
   '当前模式仅使用左右转向。': 'Only left and right turns are used in this mode.',
   'W A S D / 方向键 · 松手归零': 'W A S D / arrow keys · release to stop', '等待状态': 'Waiting for status',
+  '状态更新延迟': 'Status delayed',
   '选择动作': 'Select action', '可用动作': 'Available actions', '嘴部开合': 'Mouth opening',
   '慢扇动': 'Slow flap', '快扇动': 'Fast flap',
   '慢扇动时间': 'Slow flap time', '快扇动时间': 'Fast flap time',
