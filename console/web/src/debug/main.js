@@ -733,7 +733,7 @@ handle('export-params', () => {
   return saveLocalFile({
     name: `servo-${parameterId}-${Date.now()}.json`,
     type: { description: 'JSON', accept: { 'application/json': ['.json'] } },
-    load: () => new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' }).stream(),
+    load: () => new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' }),
   });
 });
 

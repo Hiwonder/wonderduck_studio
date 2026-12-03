@@ -460,7 +460,7 @@ export function createModelControls({ request, requestHeaders, refreshSession, c
           if (response.headers.get('Content-Type') !== 'application/octet-stream' || !response.body) {
             throw new Error('服务未返回模型文件');
           }
-          return response.body;
+          return response;
         },
       });
       if (outcome === 'saved' && current(requestGeneration)) toast('模型已保存到本机');

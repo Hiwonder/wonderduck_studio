@@ -416,7 +416,7 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
   function saveCsv(title, name, serialize, robot) {
     return chooseLocation(title, () => saveLocalFile({
       name: csvFilename(name), type: csvPickerType,
-      load: async () => new Blob([(await serialize()).content], { type: 'text/csv;charset=utf-8' }).stream(),
+      load: async () => new Blob([(await serialize()).content], { type: 'text/csv;charset=utf-8' }),
     }), robot);
   }
 

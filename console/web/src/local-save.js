@@ -9,7 +9,8 @@ export async function saveLocalFile({ name, type, load, isCurrent = () => true }
     }
     if (handle) {
       if (!isCurrent()) return;
-      const stream = await load();
+      const file = await load();
+      const stream = file instanceof Blob ? file.stream() : file.body;
       try {
         await stream.pipeTo(await handle.createWritable());
       } catch (error) {
@@ -21,7 +22,8 @@ export async function saveLocalFile({ name, type, load, isCurrent = () => true }
   }
 
   if (!isCurrent()) return;
-  const file = await new Response(await load()).blob();
+  const source = await load();
+  const file = source instanceof Blob ? source : await source.blob();
   if (!isCurrent()) return;
   // On LAN HTTP the browser handles the download location using its defaults.
   const url = URL.createObjectURL(file);
