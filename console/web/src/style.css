@@ -157,3 +157,52 @@ body[data-workspace=status] #viewer:not(.camera-expanded)>.camera-preview{width:
   border: 1px solid var(--line);
   border-radius: 5px;
 }
+
+#software-update-progress {
+  width: min(480px, calc(100% - 32px));
+}
+
+#software-update-transfer {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+
+.software-update-transfer-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+}
+
+#software-update-percent {
+  margin-inline-start: auto;
+  color: var(--green);
+}
+
+#software-update-download {
+  display: block;
+  width: 100%;
+  height: 14px;
+  accent-color: var(--green);
+}
+
+.software-update-transfer-details {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin: 0;
+}
+
+.software-update-transfer-details > div {
+  display: flex;
+  gap: 6px;
+}
+
+.software-update-transfer-details dt {
+  color: var(--muted);
+}
+
+.software-update-transfer-details dd {
+  margin: 0;
+}

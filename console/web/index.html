@@ -82,6 +82,7 @@
           <dl class="models-details">
             <div class="models-full models-compact"><dt>加载状态</dt><dd id="models-loaded">--</dd></div>
             <div class="models-full models-compact"><dt>与默认模型</dt><dd id="models-default">--</dd></div>
+            <div class="models-full"><dt>模型版本</dt><dd id="models-version">--</dd></div>
             <div class="models-full"><dt>文件大小</dt><dd id="models-size">--</dd></div>
             <div class="models-full"><dt>模型名称</dt><dd id="models-name">--</dd></div>
             <div class="models-full models-wide"><dt>当前路径</dt><dd id="models-path">--</dd></div>
@@ -364,7 +365,18 @@
     <dialog id="software-update-progress" aria-labelledby="software-update-title">
       <h2 id="software-update-title">软件更新</h2>
       <p id="software-update-stage" role="status"></p>
-      <progress id="software-update-download" aria-label="下载进度" max="100" hidden></progress>
+      <div id="software-update-transfer" hidden>
+        <div class="software-update-transfer-summary">
+          <span id="software-update-size" hidden></span>
+          <strong id="software-update-percent"></strong>
+        </div>
+        <progress id="software-update-download" aria-label="下载进度" max="100"></progress>
+        <dl id="software-update-transfer-details" class="software-update-transfer-details" hidden>
+          <div id="software-update-source-detail" hidden><dt>下载来源</dt><dd id="software-update-source"></dd></div>
+          <div id="software-update-speed-detail" hidden><dt>下载速度</dt><dd id="software-update-speed">—</dd></div>
+          <div id="software-update-eta-detail" hidden><dt>预计剩余时间</dt><dd id="software-update-eta">—</dd></div>
+        </dl>
+      </div>
       <p id="software-update-error" role="alert" hidden></p>
       <form method="dialog" class="dialog-actions"><button id="software-update-close" type="submit">关闭</button></form>
     </dialog>

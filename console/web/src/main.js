@@ -446,9 +446,8 @@ updateDialog.addEventListener('cancel', event => {
 });
 
 function showUpdateStatus(job, restoring) {
-  const progress = $('software-update-download');
-  progress.hidden = job.phase !== 'download' || !Number.isFinite(job.progress);
-  if (!progress.hidden) progress.value = job.progress;
+  $('software-update-transfer').hidden = job.phase !== 'download';
+  if (job.phase === 'download') showUpdateDownload(job);
   const stage = $('software-update-stage');
   const error = $('software-update-error');
   error.hidden = job.phase !== 'failed';
@@ -461,7 +460,47 @@ function showUpdateStatus(job, restoring) {
     error.textContent = [job.error, job.rollback_error].filter(Boolean).join(' / ');
   } else {
     stage.textContent = restoring && job.phase === 'done' ? '版本回退完成'
+      : job.phase === 'download' && job.retry_attempt > 1 ? '正在重试下载'
       : updateStages[job.phase] || (restoring ? '正在准备版本回退' : '正在准备软件更新');
+  }
+}
+
+function showUpdateDownload(job) {
+  const progress = $('software-update-download');
+  if (Number.isFinite(job.progress)) progress.value = Math.min(100, Math.max(0, job.progress));
+  else progress.removeAttribute('value');
+  $('software-update-percent').textContent = progress.hasAttribute('value') ? `${Math.floor(progress.value)}%` : '';
+
+  const mib = 1024 * 1024;
+  const { received_bytes: received, total_bytes: total, bytes_per_second: speed, remaining_seconds: eta } = job;
+  const hasSize = Number.isFinite(received) && Number.isFinite(total) && received >= 0 && total > 0;
+  const size = $('software-update-size');
+  size.hidden = !hasSize;
+  if (hasSize) size.textContent = `${(received / mib).toFixed(1)} / ${(total / mib).toFixed(1)} MiB`;
+
+  const source = job.source === 'gitee' ? 'Gitee' : job.source === 'github' ? 'GitHub' : '';
+  $('software-update-transfer-details').hidden = !source && !hasSize;
+  $('software-update-source-detail').hidden = !source;
+  $('software-update-source').textContent = source;
+  $('software-update-speed-detail').hidden = !hasSize;
+  $('software-update-eta-detail').hidden = !hasSize;
+
+  const rate = $('software-update-speed');
+  rate.textContent = '—';
+  if (Number.isFinite(speed) && speed >= 0) {
+    if (speed >= mib) rate.textContent = `${(speed / mib).toFixed(1)} MiB/s`;
+    else if (speed >= 1024) rate.textContent = `${(speed / 1024).toFixed(1)} KiB/s`;
+    else rate.textContent = `${Math.round(speed)} B/s`;
+  }
+
+  const remaining = $('software-update-eta');
+  remaining.textContent = '—';
+  if (Number.isFinite(eta) && eta >= 0) {
+    const seconds = Math.ceil(eta);
+    const minutes = Math.floor(seconds / 60) % 60;
+    const hours = Math.floor(seconds / 3600);
+    const secondsText = String(seconds % 60).padStart(2, '0');
+    remaining.textContent = hours ? `${hours}:${String(minutes).padStart(2, '0')}:${secondsText}` : `${minutes}:${secondsText}`;
   }
 }
 
@@ -520,7 +559,9 @@ async function checkSoftwareUpdate(backupId = null) {
     $('software-update-close').disabled = true;
     updateDialog.showModal();
     const { job_id: jobId } = await request('software-update', operation, 150000);
-    const deadline = performance.now() + 900000;
+    const updateTimeout = 15 * 60 * 1000;
+    let deadline = performance.now() + updateTimeout;
+    let lastDownloadProgress, lastDownloadAttempt;
     let inactive = 0;
     while (performance.now() < deadline) {
       await new Promise(resolve => setTimeout(resolve, 1000));
@@ -535,6 +576,16 @@ async function checkSoftwareUpdate(backupId = null) {
       }
       const job = status.job?.job_id === jobId ? status.job : null;
       if (job) {
+        if (job.phase === 'download') {
+          const progress = job.received_bytes ?? job.progress;
+          const attempt = job.retry_attempt ?? lastDownloadAttempt;
+          // A slow transfer can take longer than the timeout while still making progress.
+          if ((Number.isFinite(progress) && progress !== lastDownloadProgress) || attempt !== lastDownloadAttempt) {
+            deadline = performance.now() + updateTimeout;
+            lastDownloadProgress = progress;
+            lastDownloadAttempt = attempt;
+          }
+        }
         showUpdateStatus(job, restoring);
         if (job.phase === 'failed') return;
         if (job.phase === 'done' && (restoring || status.current === version)) {

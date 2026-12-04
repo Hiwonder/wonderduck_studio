@@ -54,6 +54,8 @@
 #models-online-result::backdrop{background:rgba(0,0,0,.5)}#models-online-result form{text-align:right}
 .models-update-choices{display:grid;margin:0 0 14px}
 .models-update-choice{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:40px;margin:0;padding:8px 0;border-top:1px solid var(--line)}
+.models-update-description{display:grid;gap:3px;min-width:0}
+.models-update-description small{color:var(--muted);overflow-wrap:anywhere}
 .models-update-choice input{flex:none}
 .models-update-check-errors{margin:0 0 16px;padding-left:1.4em;color:var(--muted);overflow-wrap:anywhere}
 html[data-theme=dark] #models-online-result{background:#28323b;color:#f2f4f6;border-color:#687786}

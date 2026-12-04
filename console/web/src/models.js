@@ -212,6 +212,7 @@ export function createModelControls({ request, requestHeaders, refreshSession, c
     const model = selected();
     element('loaded').textContent = typeof model?.loaded === 'boolean' ? (model.loaded ? '已加载' : '未加载') : '--';
     element('default').textContent = typeof model?.is_default === 'boolean' ? (model.is_default ? '相同' : '不同') : '--';
+    element('version').textContent = model?.loaded ? model.model_version || '未知' : '--';
     element('size').textContent = sizeText(model?.size);
     element('name').toggleAttribute('data-i18n-skip', !!model?.original_name);
     element('name').textContent = model ? model.original_name || '原文件名未保留' : '--';
@@ -333,13 +334,29 @@ export function createModelControls({ request, requestHeaders, refreshSession, c
     const switches = updates.map(item => {
       const row = document.createElement('label');
       row.className = 'torque-switch models-update-choice';
+      const description = document.createElement('span');
+      description.className = 'models-update-description';
       const name = document.createElement('span');
       name.textContent = modelLabels[item.slot] || item.filename;
+      const version = document.createElement('small');
+      version.setAttribute('data-i18n-skip', '');
+      const english = getLanguage() === 'en';
+      const unknown = english ? 'Unknown' : '未知';
+      const currentVersion = item.current_version || unknown;
+      const remoteVersion = item.version || unknown;
+      const warning = item.version_status === 'same_version_changed'
+        ? (english ? ' · Same version, different file' : ' · 版本相同，文件不同')
+        : item.version_status === 'unknown'
+          ? (english ? ' · Version unknown, may downgrade' : ' · 版本未知，可能降级') : '';
+      version.textContent = english
+        ? `Installed ${currentVersion} → Online ${remoteVersion}${warning}`
+        : `当前 ${currentVersion} → 在线 ${remoteVersion}${warning}`;
+      description.append(name, version);
       const toggle = document.createElement('input');
       toggle.type = 'checkbox';
       toggle.setAttribute('role', 'switch');
-      toggle.checked = true;
-      row.append(name, toggle);
+      toggle.checked = item.default_selected === true;
+      row.append(description, toggle);
       choices.append(row);
       return toggle;
     });
@@ -355,7 +372,9 @@ export function createModelControls({ request, requestHeaders, refreshSession, c
       { details, canConfirm: () => switches.some(toggle => toggle.checked) });
     return confirmed ? Object.fromEntries(updates
       .filter((_, index) => switches[index].checked)
-      .map(({ slot, sha256, current_sha256 }) => [slot, { sha256, current_sha256 }])) : null;
+      .map(({ slot, sha256, current_sha256, version, current_version, version_status }) => [slot, {
+        sha256, current_sha256, version, current_version, allow_unknown: version_status !== 'upgrade',
+      }])) : null;
   }
 
   async function discardPending(item) {
@@ -624,6 +643,9 @@ export function createModelControls({ request, requestHeaders, refreshSession, c
       if (!Array.isArray(preview.updates) || !Array.isArray(preview.failed)) {
         throw new Error('服务返回的更新列表不完整');
       }
+      // A matching server digest can identify an already-loaded model's version.
+      await refresh();
+      if (!current(requestGeneration)) return;
       if (!preview.updates.length) {
         if (preview.failed.length) showModelFailures('模型更新检查失败', preview.failed);
         else toast('所有可检测的模型均已是最新版本');

@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -13,7 +14,7 @@ from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 from unittest.mock import patch
 
-from app.models.model_management import ModelManager
+from app.models.model_management import ModelManager, ModelUncertainError
 from app.models.online_update import OnlineModelUpdater
 from robot_model_deploy import deploy_model
 from server import Handler
@@ -57,6 +58,94 @@ class PendingModelTests(unittest.TestCase):
     @staticmethod
     def digest(content):
         return hashlib.sha256(content).hexdigest()
+
+    def test_model_version_follows_verified_sha_and_survives_manager_restart(self):
+        sha = self.models["walk"]["sha256"]
+        self.assertEqual(self.manager.model_versions(list(self.models.values())), {})
+        self.manager.record_model_version("walk", sha, "1.0.1")
+        reopened = ModelManager(self.root, self.query)
+        self.assertEqual(reopened.model_versions(list(self.models.values())),
+                         {"walk": {"version": "1.0.1", "sha256": sha}})
+        walk = next(item for item in reopened.list_models()["models"] if item["id"] == "walk")
+        self.assertEqual(walk["model_version"], "1.0.1")
+        self.models["walk"]["sha256"] = self.digest(b"different")
+        self.assertEqual(reopened.model_versions(list(self.models.values())), {})
+
+    def test_record_version_rejects_changed_file_or_sha_and_keeps_higher_version(self):
+        sha = self.models["walk"]["sha256"]
+        self.manager.record_model_version("walk", sha, "1.2.0")
+        self.assertEqual(self.manager.record_model_version("walk", sha, "1.0.9")["version"], "1.2.0")
+        with self.assertRaises(ValueError):
+            self.manager.record_model_version("walk", self.digest(b"different"), "2.0.0")
+        Path(self.models["walk"]["path"]).write_bytes(b"different")
+        with self.assertRaises(ValueError):
+            self.manager.record_model_version("walk", sha, "2.0.0")
+        self.assertEqual(self.manager.model_versions(list(self.models.values()))["walk"]["version"], "1.2.0")
+
+    def test_online_apply_records_version_and_manual_same_sha_clears_it(self):
+        model = b"new online model"
+        result = self.manager.apply("walk", io.BytesIO(model), len(model), "velocity.onnx", model_version="1.1.0")
+        self.assertEqual(result["model"]["model_version"], "1.1.0")
+        self.assertEqual(self.manager.model_versions(list(self.models.values()))["walk"]["sha256"], self.digest(model))
+        result = self.manager.apply("walk", io.BytesIO(model), len(model), "manual.onnx")
+        self.assertEqual(result["status"], "unchanged")
+        self.assertIsNone(result["model"]["model_version"])
+        self.assertEqual(self.manager.model_versions(list(self.models.values())), {})
+
+    def test_restore_clears_version_even_when_default_has_same_sha(self):
+        sha = self.models["walk"]["sha256"]
+        self.manager.defaults.mkdir()
+        (self.manager.defaults / "walk.onnx").write_bytes(b"walk")
+        self.manager.record_model_version("walk", sha, "1.0.1")
+        result = self.manager.restore("walk")
+        self.assertEqual(result["status"], "unchanged")
+        self.assertEqual(self.manager.model_versions(list(self.models.values())), {})
+
+    def test_model_version_recording_failure_is_reported_after_apply(self):
+        original = self.manager._set_version
+        def fail_version(slot, version=None, sha256=None):
+            if version is not None:
+                raise OSError("disk full")
+            return original(slot, version, sha256)
+        with patch.object(self.manager, "_set_version", side_effect=fail_version):
+            with self.assertRaisesRegex(ModelUncertainError, "模型已应用.*disk full"):
+                self.manager.apply("walk", io.BytesIO(b"new"), 3, "velocity.onnx", model_version="1.0.1")
+        self.assertEqual(self.models["walk"]["sha256"], self.digest(b"new"))
+        self.assertEqual(self.manager.model_versions(list(self.models.values())), {})
+
+    def test_rejected_update_preserves_previous_confirmed_version(self):
+        sha = self.models["walk"]["sha256"]
+        self.manager.record_model_version("walk", sha, "1.0.1")
+        self.reject.add("walk")
+        with self.assertRaisesRegex(ValueError, "拒绝更新模型"):
+            self.manager.apply("walk", io.BytesIO(b"new"), 3, "velocity.onnx", model_version="1.1.0")
+        self.assertEqual(self.manager.model_versions(list(self.models.values()))["walk"]["version"], "1.0.1")
+
+    def test_online_apply_rechecks_current_version_and_rejects_downgrade(self):
+        sha = self.models["walk"]["sha256"]
+        self.manager.record_model_version("walk", sha, "1.2.0")
+        with self.assertRaisesRegex(ValueError, "当前模型版本已变化"):
+            self.manager.apply("walk", io.BytesIO(b"new"), 3, "velocity.onnx",
+                               model_version="1.3.0", expected_current_version=None)
+        with self.assertRaisesRegex(ValueError, "低于当前版本"):
+            self.manager.apply("walk", io.BytesIO(b"new"), 3, "velocity.onnx", model_version="1.1.0")
+        self.assertEqual(self.models["walk"]["sha256"], sha)
+
+    def test_independent_managers_preserve_concurrent_version_records(self):
+        managers = [ModelManager(self.root, self.query) for _ in range(2)]
+        tasks = [(managers[0], "walk"), (managers[1], "ground_pick")]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda item: item[0].record_model_version(
+                item[1], self.models[item[1]]["sha256"], "1.0.1"), tasks))
+        self.assertEqual([item["version"] for item in results], ["1.0.1", "1.0.1"])
+        self.assertEqual(set(self.manager.model_versions(list(self.models.values()))), {"walk", "ground_pick"})
+
+    def test_corrupt_version_file_is_unknown_and_other_slots_can_be_recorded(self):
+        self.manager.current.mkdir()
+        self.manager.versions_path.write_text("not json")
+        self.assertEqual(self.manager.model_versions(list(self.models.values())), {})
+        self.manager.record_model_version("ground_pick", self.models["ground_pick"]["sha256"], "1.0.1")
+        self.assertEqual(set(self.manager.model_versions(list(self.models.values()))), {"ground_pick"})
 
     def verify(self):
         pass

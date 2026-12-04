@@ -73,6 +73,19 @@ def parse_versions(raw, label):
         if not isinstance(value, str) or not VERSION_PATTERN.fullmatch(value):
             raise ValueError(f"{label}版本文件的 {key} 必须为三段数字，例如 1.0.0")
         result[key] = value
+    if "models" in data:
+        models = data["models"]
+        if not isinstance(models, dict):
+            raise ValueError(f"{label}模型版本清单格式无效")
+        for slot, model in models.items():
+            if (not isinstance(slot, str) or not isinstance(model, dict)
+                    or not isinstance(model.get("version"), str)
+                    or not VERSION_PATTERN.fullmatch(model["version"])
+                    or not isinstance(model.get("sha256"), str)
+                    or not SHA256.fullmatch(model["sha256"])):
+                raise ValueError(f"{label}模型版本清单格式无效")
+        result["models"] = {slot: {"version": model["version"], "sha256": model["sha256"]}
+                            for slot, model in models.items()}
     return result
 
 
@@ -205,29 +218,90 @@ class OnlineModelUpdater:
             raise ValueError(f"下载失败：{error}") from error
         return size, checksum.hexdigest()
 
-    def _model_digests(self):
+    def _model_state(self):
         enabled, models = self.manager._loaded()
         if not enabled:
             raise ValueError("实机未启用策略模型")
-        return {model["id"]: model["sha256"] for model in models}
+        return ({model["id"]: model["sha256"] for model in models},
+                self.manager.model_versions(models))
+
+    @staticmethod
+    def _version_status(current_version, remote_version):
+        if current_version is None or remote_version is None:
+            return "unknown"
+        current = tuple(map(int, current_version.split(".")))
+        remote = tuple(map(int, remote_version.split(".")))
+        if remote < current:
+            return "downgrade"
+        if remote == current:
+            return "same_version_changed"
+        return "upgrade"
+
+    def _validate_selection(self, selection, urls, compatibility):
+        if not isinstance(selection, dict) or not selection or set(selection) - {slot for slot, _, _ in urls}:
+            raise ValueError("请先检测并选择要更新的模型")
+        current, versions = self._model_state()
+        remote_models = compatibility.get("required", {}).get("models", {})
+        for slot, item in selection.items():
+            if not isinstance(item, dict) or any(
+                    not isinstance(item.get(key), str) or not SHA256.fullmatch(item[key])
+                    for key in ("sha256", "current_sha256")):
+                raise ValueError("更新列表无效，请重新检测")
+            if current.get(slot) != item["current_sha256"]:
+                raise ValueError("当前模型已变化，请重新检测更新")
+            if item["sha256"] == item["current_sha256"]:
+                raise ValueError("所选模型已是最新版本，请重新检测")
+            remote = remote_models.get(slot)
+            version = remote["version"] if remote else None
+            current_version = versions.get(slot, {}).get("version")
+            if (item.get("version") != version or item.get("current_version") != current_version
+                    or (remote is not None and item["sha256"] != remote["sha256"])):
+                raise ValueError("模型版本或服务器清单已变化，请重新检测更新")
+            version_status = self._version_status(current_version, version)
+            if version_status == "downgrade":
+                raise ValueError("服务器模型版本低于当前版本，禁止降级")
+            if version_status != "upgrade" and item.get("allow_unknown") is not True:
+                raise ValueError("模型版本无法确定，请人工选择并确认更新")
 
     def preview(self, address=None):
         address = self.directory_url if address is None else address
         compatibility = self.check(address)
         if compatibility["status"] != "compatible":
             return compatibility
-        current = self._model_digests()
+        current, versions = self._model_state()
+        remote_models = compatibility.get("required", {}).get("models", {})
         updates, failed = [], []
         for slot, filename, url in model_urls(address):
-            if slot not in current:
+            if not SHA256.fullmatch(current.get(slot, "")):
+                failed.append(dict(id=slot, error="该模型当前未加载，无法比较版本"))
                 continue
             try:
-                _, sha256 = self._download(url)
+                remote = remote_models.get(slot)
+                if remote is None:
+                    _, sha256 = self._download(url)
+                else:
+                    sha256 = remote["sha256"]
             except ValueError as error:
                 failed.append(dict(id=slot, error=str(error)))
                 continue
+            if (sha256 == current[slot] and remote is not None
+                    and versions.get(slot, {}).get("version") != remote["version"]):
+                try:
+                    self.manager.record_model_version(slot, sha256, remote["version"])
+                except (OSError, ValueError) as error:
+                    failed.append(dict(id=slot, error=f"无法记录当前模型版本：{error}"))
+                continue
             if sha256 != current[slot]:
-                updates.append(dict(slot=slot, filename=filename, sha256=sha256, current_sha256=current[slot]))
+                version = remote["version"] if remote else None
+                current_version = versions.get(slot, {}).get("version")
+                version_status = self._version_status(current_version, version)
+                if version_status == "downgrade":
+                    failed.append(dict(id=slot, error=f"服务器版本 {version} 低于当前版本 {current_version}"))
+                    continue
+                updates.append(dict(slot=slot, filename=filename, sha256=sha256,
+                                    current_sha256=current[slot], version=version,
+                                    current_version=current_version, version_status=version_status,
+                                    default_selected=version_status == "upgrade"))
         return dict(**compatibility, updates=updates, failed=failed)
 
     def start(self, address=None, *, selection=None):
@@ -240,20 +314,27 @@ class OnlineModelUpdater:
             if compatibility["status"] != "compatible":
                 self.operation_lock.release()
                 return {"compatibility": compatibility}
-            if selection is not None:
-                if not isinstance(selection, dict) or not selection or set(selection) - {slot for slot, _, _ in urls}:
-                    raise ValueError("请选择可更新的模型")
-                current = self._model_digests()
-                for slot, item in selection.items():
-                    if not isinstance(item, dict) or any(
-                            not isinstance(item.get(key), str) or not SHA256.fullmatch(item[key])
-                            for key in ("sha256", "current_sha256")):
-                        raise ValueError("更新列表无效，请重新检测")
-                    if current.get(slot) != item["current_sha256"]:
-                        raise ValueError("当前模型已变化，请重新检测更新")
-                    if item["sha256"] == item["current_sha256"]:
-                        raise ValueError("所选模型已是最新版本，请重新检测")
-                urls = [entry for entry in urls if entry[0] in selection]
+            if selection is None:
+                current, versions = self._model_state()
+                remote_models = compatibility.get("required", {}).get("models", {})
+                selection = {}
+                for slot, _, _ in urls:
+                    remote = remote_models.get(slot)
+                    if remote is None or not SHA256.fullmatch(current.get(slot, "")):
+                        continue
+                    current_version = versions.get(slot, {}).get("version")
+                    if remote["sha256"] == current[slot]:
+                        if current_version != remote["version"]:
+                            self.manager.record_model_version(slot, current[slot], remote["version"])
+                        continue
+                    if self._version_status(current_version, remote["version"]) == "upgrade":
+                        selection[slot] = dict(sha256=remote["sha256"], current_sha256=current[slot],
+                                               version=remote["version"], current_version=current_version)
+                if not selection:
+                    raise ValueError("没有可自动更新的较新模型版本，请先检测并手动选择")
+            self._validate_selection(selection, urls, compatibility)
+            urls = [entry for entry in urls if entry[0] in selection]
+            selection = copy.deepcopy(selection)
             with self.lock:
                 job_id = uuid.uuid4().hex
                 self.job = dict(id=job_id, state="running", rest=dict(state="requesting", error=None),
@@ -261,7 +342,7 @@ class OnlineModelUpdater:
                     dict(slot=slot, filename=name, state="waiting", downloaded=0, total=None, error=None)
                     for slot, name, _ in urls
                 ])
-                worker = threading.Thread(target=self._run, args=(job_id, urls, selection), name="model-download", daemon=True)
+                worker = threading.Thread(target=self._run, args=(job_id, urls, selection, address), name="model-download", daemon=True)
                 worker.start()
                 return {"job": copy.deepcopy(self.job)}
         except BaseException:
@@ -403,7 +484,7 @@ class OnlineModelUpdater:
                     if item["state"] in ("waiting", "downloading", "downloaded"):
                         item.update(state="not_started", error=reason)
 
-    def _run(self, job_id, urls, selection):
+    def _run(self, job_id, urls, selection, address):
         uncertain = False
         control = None
         control_entered = False
@@ -422,7 +503,7 @@ class OnlineModelUpdater:
                     try:
                         downloaded = files.enter_context(tempfile.TemporaryFile())
                         size, sha = self._download(url, downloaded, partial(self._item, job_id, index))
-                        if selection is not None and sha != selection[slot]["sha256"]:
+                        if sha != selection[slot]["sha256"]:
                             raise ValueError("服务器模型已变化，请重新检测更新")
                         self._item(job_id, index, state="downloaded")
                         candidates.append((index, slot, filename, downloaded, size))
@@ -448,10 +529,17 @@ class OnlineModelUpdater:
                     try:
                         downloaded.seek(0)
                         self._item(job_id, index, state="applying")
-                        checks = {} if selection is None else {
+                        compatibility = self.check(address)
+                        if compatibility["status"] != "compatible":
+                            raise ValueError("设备版本不再符合服务器模型要求")
+                        self._validate_selection({slot: selection[slot]}, urls, compatibility)
+                        checks = {
                             "expected_sha256": selection[slot]["sha256"],
                             "expected_current_sha256": selection[slot]["current_sha256"],
+                            "expected_current_version": selection[slot].get("current_version"),
                         }
+                        if selection[slot].get("version") is not None:
+                            checks["model_version"] = selection[slot]["version"]
                         result = self.manager.apply(slot, downloaded, size, filename, before_apply=before_apply, **checks)
                         if (not isinstance(result, dict) or result.get("status") not in ("applied", "unchanged")
                                 or result.get("model", {}).get("id") != slot):

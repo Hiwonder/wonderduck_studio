@@ -32,6 +32,9 @@ CHUNK_SIZE = 1024 * 1024
 RPC_TIMEOUT = 5
 OPERATION_TIMEOUT = 120
 CUSTOM_MODEL_ID = re.compile(r"custom_[0-9a-f]{32}")
+MODEL_VERSION = re.compile(r"(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\Z")
+SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+_UNSET = object()
 
 
 class ModelUncertainError(RuntimeError):
@@ -83,12 +86,101 @@ class ModelManager:
         self.root = Path(root).resolve()
         self.policies = self.root / "policies"
         self.current = self.root / "model-current"
+        self.versions_path = self.current / ".model-versions.json"
         self.pending = self.root / "model-pending"
         self.pending_index = self.pending / "index.json"
         self.defaults = self.root / "model-defaults"
         self.query = query
         self.lock = threading.Lock()
         self.pending_lock = threading.Lock()
+
+    def _read_versions(self):
+        try:
+            with self.versions_path.open("r", encoding="utf-8") as source:
+                data = json.load(source)
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError, UnicodeError) as error:
+            logging.warning("无法读取模型版本记录：%s", error)
+            return {}
+        if not isinstance(data, dict):
+            logging.warning("模型版本记录格式无效")
+            return {}
+        return {slot: {"version": entry["version"], "sha256": entry["sha256"]} for slot, entry in data.items()
+                if isinstance(slot, str) and isinstance(entry, dict)
+                and isinstance(entry.get("version"), str) and MODEL_VERSION.fullmatch(entry["version"])
+                and isinstance(entry.get("sha256"), str) and SHA256.fullmatch(entry["sha256"])}
+
+    def model_versions(self, models):
+        """Return known versions only for the models currently loaded by robotd."""
+        versions = self._read_versions()
+        return {model["id"]: versions[model["id"]] for model in models
+                if model.get("path") and model["id"] in versions
+                and versions[model["id"]]["sha256"] == model["sha256"]}
+
+    @contextmanager
+    def _version_operation(self):
+        self.current.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(self.current / ".model-versions.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(descriptor)
+
+    def _set_version(self, slot, version=None, sha256=None):
+        versions = self._read_versions()
+        before = versions.get(slot)
+        if version is None:
+            versions.pop(slot, None)
+        else:
+            versions[slot] = {"version": version, "sha256": sha256}
+        if versions.get(slot) != before:
+            write_setting(self.versions_path, versions)
+
+    def record_model_version(self, slot, sha256, version):
+        """Record a verified online version for the model already loaded in a slot."""
+        if not isinstance(slot, str) or not slot or not isinstance(sha256, str) or not SHA256.fullmatch(sha256):
+            raise ValueError("模型摘要无效")
+        if not isinstance(version, str) or not MODEL_VERSION.fullmatch(version):
+            raise ValueError("模型版本无效")
+        with self.lock, self._version_operation():
+            enabled, models = self._loaded()
+            model = self._lookup(slot, models)
+            if not enabled or not model["path"] or model["sha256"] != sha256:
+                raise ValueError("已加载模型发生变化，请重新检测更新")
+            if _file_details(Path(model["path"]))[0] != sha256:
+                raise ValueError("模型文件与已加载内容不一致")
+            current = self.model_versions([model]).get(slot)
+            if current and tuple(map(int, current["version"].split("."))) > tuple(map(int, version.split("."))):
+                return current
+            self._set_version(slot, version, sha256)
+            return {"version": version, "sha256": sha256}
+
+    def _apply_clearing_version(self, old, candidate, sha, before_apply):
+        slot = old["id"]
+        previous = self.model_versions([old]).get(slot)
+        try:
+            self._set_version(slot)
+        except OSError:
+            if candidate is not None:
+                self._remove_candidate(candidate)
+            raise
+        try:
+            return self._apply_candidate(old, candidate, sha, before_apply)
+        except ModelUncertainError:
+            raise
+        except Exception:
+            if previous:
+                try:
+                    _, models = self._loaded()
+                    current = self._lookup(slot, models)
+                    if (current["sha256"] == old["sha256"] and current["path"]
+                            and _file_details(Path(current["path"]))[0] == old["sha256"]):
+                        self._set_version(slot, previous["version"], previous["sha256"])
+                except (OSError, ValueError, KeyError, TypeError) as error:
+                    logging.warning("无法恢复槽位 %s 的模型版本记录：%s", slot, error)
+            raise
 
     def _rpc(self, method, params):
         response = self.query(((method, params),), timeout=RPC_TIMEOUT)
@@ -172,9 +264,11 @@ class ModelManager:
         slot_name = MODEL_NAMES.get(slot, slot)
         original_name = self._known_name(model) if loaded else None
         entrypoint = self._current_entrypoint(model) if loaded and error is None else None
+        version = self.model_versions([model]).get(slot) if loaded and error is None else None
         is_default = not loaded if slot == "velstand" else (sha == default_sha if default_sha else None)
         return dict(id=slot, name=original_name or slot_name, original_name=original_name, path=model["path"], loaded=loaded,
                     active=model["active"], sha256=sha, size=size, error=error, policy_entrypoint=entrypoint,
+                    model_version=version["version"] if version else None,
                     deletable=loaded and CUSTOM_MODEL_ID.fullmatch(slot) is not None,
                     default_path=str(default_path) if default_sha else None,
                     default_name=slot_name if default_sha else None,
@@ -590,16 +684,26 @@ class ModelManager:
             logging.warning("启动时无法同步固定模型入口：%s", error)
 
     def apply(self, slot, source, length, filename=None, before_apply=None, *, expected_sha256=None,
-              expected_current_sha256=None, allow_new_custom=False):
+              expected_current_sha256=None, expected_current_version=_UNSET,
+              allow_new_custom=False, model_version=None):
         if type(length) is not int or length <= 0:
             raise ValueError("模型文件为空")
+        if model_version is not None and (not isinstance(model_version, str) or not MODEL_VERSION.fullmatch(model_version)):
+            raise ValueError("模型版本无效")
         if filename is not None:
             filename = _filename(filename)
-        with self.lock:
+        with self.lock, self._version_operation():
             _, models = self._loaded()
             old = self._lookup(slot, models, allow_new_custom=allow_new_custom)
             if expected_current_sha256 is not None and old["sha256"] != expected_current_sha256:
                 raise ValueError("当前模型已变化，请重新检测更新")
+            recorded = self.model_versions([old]).get(slot)
+            current_version = recorded["version"] if recorded else None
+            if expected_current_version is not _UNSET and current_version != expected_current_version:
+                raise ValueError("当前模型版本已变化，请重新检测更新")
+            if (model_version is not None and current_version is not None
+                    and tuple(map(int, model_version.split("."))) < tuple(map(int, current_version.split(".")))):
+                raise ValueError("在线模型版本低于当前版本")
             candidate, sha = self._stage(slot, source, length, filename)
             if expected_sha256 is not None and sha != expected_sha256:
                 self._remove_candidate(candidate)
@@ -610,10 +714,21 @@ class ModelManager:
                 except BaseException:
                     self._remove_candidate(candidate)
                     raise
-            return self._apply_candidate(old, candidate, sha, before_apply)
+            result = self._apply_clearing_version(old, candidate, sha, before_apply)
+            if model_version is not None:
+                try:
+                    _, current = self._loaded()
+                    model = self._lookup(slot, current)
+                    if model["sha256"] != sha or _file_details(Path(model["path"]))[0] != sha:
+                        raise ValueError("已加载模型发生变化")
+                    self._set_version(slot, model_version, sha)
+                except (OSError, ValueError, KeyError, TypeError) as error:
+                    raise ModelUncertainError(f"模型已应用，但无法确认或保存模型版本：{error}") from error
+                result["model"]["model_version"] = model_version
+            return result
 
     def restore(self, slot, before_apply=None):
-        with self.lock:
+        with self.lock, self._version_operation():
             _, models = self._loaded()
             old = self._lookup(slot, models)
             return self._restore(old, before_apply)
@@ -626,7 +741,7 @@ class ModelManager:
         with self._pending_operation():
             pending = self._read_pending()
             replacement = pending.get(slot)
-            with self.lock:
+            with self.lock, self._version_operation():
                 _, models = self._loaded()
                 old = next((model for model in models if model["id"] == slot), None)
                 if old is None:
@@ -644,7 +759,7 @@ class ModelManager:
                         pending[slot] = {**replacement, "deleting_sha256": expected_sha256}
                         write_setting(self.pending_index, pending)
                     try:
-                        result = self._apply_candidate(old, None, "", before_apply)
+                        result = self._apply_clearing_version(old, None, "", before_apply)
                     except ValueError:
                         # The controller definitively rejected this attempt.
                         if replacement is not None:
@@ -656,7 +771,7 @@ class ModelManager:
             return {**result, "policy_restarted": policy_restarted}
 
     def restore_all(self, before_apply):
-        with self.lock:
+        with self.lock, self._version_operation():
             _, models = self._loaded()
             models = [model for model in models if not CUSTOM_MODEL_ID.fullmatch(model["id"])]
             if not models:
@@ -676,7 +791,7 @@ class ModelManager:
     def _restore(self, old, before_apply):
         slot = old["id"]
         if slot == "velstand":
-            return self._apply_candidate(old, None, "", before_apply)
+            return self._apply_clearing_version(old, None, "", before_apply)
         path = self.defaults / f"{_component(slot)}.onnx"
         try:
             with path.open("rb") as source:
@@ -694,7 +809,7 @@ class ModelManager:
             except BaseException:
                 self._remove_candidate(candidate)
                 raise
-        return self._apply_candidate(old, candidate, sha, before_apply)
+        return self._apply_clearing_version(old, candidate, sha, before_apply)
 
     def _apply_candidate(self, old, candidate, sha, before_apply=None):
         deleting = candidate is None and CUSTOM_MODEL_ID.fullmatch(old["id"]) is not None
