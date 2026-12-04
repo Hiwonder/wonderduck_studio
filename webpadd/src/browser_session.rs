@@ -170,8 +170,7 @@ pub(super) async fn serve(
                         }
                         last_seq = Some(seq);
                         if received.elapsed() > INPUT_TTL { continue; }
-                        let neutral = input.neutral();
-                        input_requested = active && !neutral;
+                        input_requested = active && input.requests_control();
                         if !input_requested { input_acquire_failed = false; }
                         let claim = {
                             let mut control = state.control.lock().await;

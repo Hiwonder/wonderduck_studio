@@ -625,7 +625,7 @@ pub(super) async fn dispatch_action(session: u64, action: Action, model_id: Opti
     };
     let mut control = state.control.lock().await;
     control.human_actions -= 1;
-    if control.owner == Some(session) && control.human_generation == generation && control.input.neutral() {
+    if control.owner == Some(session) && control.human_generation == generation && !control.input.requests_control() {
         control.owner_idle_since = Some(Instant::now());
     }
     result

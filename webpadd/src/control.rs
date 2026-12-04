@@ -47,6 +47,11 @@ impl Input {
                 .into_iter()
                 .all(|v| v.abs() < 0.05)
     }
+    // Automatic pickup jaw motion is not a manual input that should prevent
+    // neutral arming, but it must keep the control lease while it is active.
+    pub fn requests_control(self) -> bool {
+        self.mouth_auto || !self.neutral()
+    }
     fn mouth_pressure(self) -> f64 {
         self.left_trigger.max(self.right_trigger)
     }
@@ -651,7 +656,7 @@ impl ControlState {
     /// Preserve short press/release edges between 50 Hz output ticks.
     pub fn receive(&mut self, input: Input, active: bool, now: Instant) {
         self.active = active;
-        if active && input.neutral() {
+        if active && !input.requests_control() {
             self.owner_idle_since.get_or_insert(now);
         } else {
             self.owner_idle_since = None;
@@ -1013,6 +1018,33 @@ fn fresh_head_position(status: &BrowserStatus, now: Instant) -> Option<[u16; 2]>
 #[cfg(test)]
 mod ownership_tests {
     use super::*;
+
+    #[test]
+    fn pickup_auto_mouth_holds_lease_without_defeating_input_expiry() {
+        let now = Instant::now();
+        let mut control = ControlState {
+            owner: Some(1), human_held: true, connected: true, armed: true,
+            active: true, last_input: Some(now), owner_idle_since: Some(now),
+            ..Default::default()
+        };
+        let auto = Input { mouth_auto: true, ..Default::default() };
+        assert!(auto.neutral()); // automatic motion must not block neutral arming
+        assert!(auto.requests_control());
+        for tick in 0..=35 {
+            let at = now + Duration::from_millis(40 * tick);
+            control.receive(auto, true, at);
+            assert!(!control.release_due(at));
+            assert!(control_frame(&control, at).iter().any(|call|
+                matches!(call, proto::Call::RobotMouth(p) if p.open == 1.0)));
+        }
+        let expired = now + Duration::from_millis(40 * 35) + INPUT_TTL + CONTROL_PERIOD;
+        assert!(control.release_due(expired));
+        assert!(control_frame(&control, expired).iter().any(|call|
+            matches!(call, proto::Call::RobotMouth(p) if p.open == 0.0)));
+        let closed = expired + CONTROL_PERIOD;
+        control.receive(Input::default(), true, closed);
+        assert!(control.release_due(closed + CONTROL_IDLE_RELEASE));
+    }
 
     #[test]
     fn stale_wing_input_sends_off() {
