@@ -506,13 +506,13 @@ class Hardware(ServoLayout):
         if address not in BY_ADDRESS:
             raise ValueError("未定义的寄存器地址")
         if address == 31:
-            register = self.position_offset_register(device_id)
-        else:
-            mode = self.read(device_id, 33, 1)[0] if address in (44, 46) else 0
-            register = register_definition(address, mode)
+            return self.write_position_offset(device_id, command.get("value"),
+                                              profile=command.get("offset_profile") is True)
+        mode = self.read(device_id, 33, 1)[0] if address in (44, 46) else 0
+        register = register_definition(address, mode)
         value = command.get("value")
         data = encode_register(register, value)
-        if self.offset_lock is not None and (address != 31 or self.offset_lock[0] != device_id or not self.offset_lock[3]):
+        if self.offset_lock is not None:
             self.restore_offset_lock(force=True)
         self.require_restored_offset_lock(device_id)
         id_change = address == 5 and value != device_id
@@ -526,14 +526,9 @@ class Hardware(ServoLayout):
         id_verified = False
         try:
             if register["region"] == "NVS":
-                if address == 31 and self.offset_lock is not None:
-                    saved_lock = self.offset_lock[1]
-                else:
-                    saved_lock = self.read_configuration(device_id, 55, 1, "读取写保护锁")
-                    if address == 31:
-                        self.offset_lock = (device_id, saved_lock, time.monotonic() + 1, True)
-                    if saved_lock != b"\x00":
-                        self.write_verified(device_id, 55, b"\x00", configuration_phase="解除写保护")
+                saved_lock = self.read_configuration(device_id, 55, 1, "读取写保护锁")
+                if saved_lock != b"\x00":
+                    self.write_verified(device_id, 55, b"\x00", configuration_phase="解除写保护")
             if id_change:
                 target_id = value
             self.send_write(device_id, address, data)
@@ -545,7 +540,7 @@ class Hardware(ServoLayout):
                     raise RuntimeError("中位校准已发出，但当前位置未读回 2048")
             else:
                 actual = (self.read_configuration(target_id, address, len(data), "参数读回", **baud_options)
-                          if register["region"] == "NVS" and address != 31 else
+                          if register["region"] == "NVS" else
                           self.read(target_id, address, len(data)))
                 if actual != data:
                     raise RuntimeError("已发出写入，但寄存器读回不一致；请重新读取，不要自动重发")
@@ -562,13 +557,8 @@ class Hardware(ServoLayout):
                 self.save_layout()
             if address == 55 and hasattr(self, 'offset_lock_cache'):
                 self.offset_lock_cache[target_id] = data
-            if address == 31:
-                self.offset_lock = (device_id, saved_lock, time.monotonic() + 1, True)
-                saved_lock = None
         finally:
-            if address == 31 and saved_lock is not None:
-                self.restore_offset_lock(force=True)
-            elif saved_lock is not None and saved_lock != b"\x00":
+            if saved_lock is not None and saved_lock != b"\x00":
                 if id_change and target_id != device_id and not id_verified:
                     # Recover the original servo's lock if the rename never took effect.
                     try:
@@ -579,6 +569,49 @@ class Hardware(ServoLayout):
                 self.write_verified(target_id, 55, saved_lock, configuration_phase="恢复写保护", **baud_options)
         return dict(verified=True, id=target_id, previous_id=device_id, action="write_register",
                     address=address, value=value)
+
+    def write_position_offset(self, device_id, value, *, profile=False):
+        if self.offset_lock is not None and (profile or self.offset_lock[0] != device_id or not self.offset_lock[3]):
+            self.restore_offset_lock(force=True)
+        self.require_restored_offset_lock(device_id)
+        if profile:
+            # Read firmware and offset from one reply, including when torque is off.
+            raw = self.read_configuration(device_id, 3, 30, "读取位置偏差")
+            register = register_definition(31, servo_version=tuple(raw[:2]))
+        else:
+            register = self.position_offset_register(device_id)
+        try:
+            data = encode_register(register, value)
+        except ValueError as error:
+            raise ServoOperationError(str(error)) from error
+        result = dict(verified=True, id=device_id, previous_id=device_id, action="write_register",
+                      address=31, value=value, minimum=register["minimum"], maximum=register["maximum"])
+        if profile:
+            if raw[-2:] == data:
+                return result
+            if self.read(device_id, 40, 1) != b"\x01":
+                raise ServoOperationError("位置偏差不同，请先开启所选舵机扭矩")
+        try:
+            if self.offset_lock is None:
+                saved_lock = self.read_configuration(device_id, 55, 1, "读取写保护锁")
+                if saved_lock not in (b"\x00", b"\x01"):
+                    raise ServoOperationError("写保护锁状态无效")
+                self.offset_lock = (device_id, saved_lock, time.monotonic() + 1, True)
+                if saved_lock != b"\x00":
+                    self.write_verified(device_id, 55, b"\x00", configuration_phase="解除写保护")
+            self.check_interrupted()
+            self.write_verified(device_id, 31, data, configuration_phase="位置偏差读回" if profile else None)
+        except Exception:
+            self.restore_offset_lock(force=True)
+            raise
+        if profile:
+            self.restore_offset_lock(force=True)
+            if device_id in self.pending_offset_locks:
+                raise ServoOperationError("位置偏差已读回，写保护恢复未确认")
+        else:
+            saved_lock = self.offset_lock[1]
+            self.offset_lock = (device_id, saved_lock, time.monotonic() + 1, True)
+        return result
 
     def position_offset_register(self, device_id):
         if self.read(device_id, 40, 1) != b"\x01":

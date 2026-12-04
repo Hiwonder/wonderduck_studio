@@ -57,7 +57,7 @@ export function createDeviceStatus({ toast }) {
   const rows = new Map();
   let lastStatusNotice = '', lastAuxNotice = '', resourceCpu = null, resourceCpuAt = 0, healthCpu = null;
   let previousCpu = null;
-  let overheating = false;
+  let lastOverheatingAlertAt = -Infinity;
   const cpuTemperature = () => resourceCpu !== null && performance.now() - resourceCpuAt < 10000
     ? resourceCpu : healthCpu;
   const number = (value, digits, suffix = '') => Number.isFinite(value) ? `${value.toFixed(digits)}${suffix}` : '--';
@@ -206,10 +206,15 @@ export function createDeviceStatus({ toast }) {
     // can also be lowered by a power profile or a manual setting.
     if (!Number.isInteger(throttle?.level)) return;
     const thermalThrottling = throttle.level > 0;
-    if (thermalThrottling === overheating) return;
-    overheating = thermalThrottling;
-    if (overheating) overheatingAlert.showModal();
-    else overheatingAlert.close();
+    if (!thermalThrottling) {
+      if (overheatingAlert.open) overheatingAlert.close();
+      return;
+    }
+    const now = performance.now();
+    if (!overheatingAlert.open && now - lastOverheatingAlertAt >= 30_000) {
+      overheatingAlert.showModal();
+      lastOverheatingAlertAt = now;
+    }
   }
 
   function renderResources(resources) {

@@ -551,10 +551,15 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
   on('group-run', () => playbackBusy() ? stop() : run(loadGroup, $('action-loop').checked, 'group'));
   function showOffsetResult(result, operation) {
     const count = Object.keys(result.values).length;
-    const failures = Object.entries(result.errors).map(([id, error]) => `ID ${id}：${error}`);
+    const failedIds = Object.keys(result.errors);
     offsets = count ? result.values : null;
     update();
-    toast(`已${operation} ${count} 个舵机偏差${failures.length ? `。 ${failures.join('、')}` : ''}`, failures.length > 0);
+    const summary = `已${operation} ${count} 个舵机偏差`;
+    if (!failedIds.length) return toast(summary);
+    const id = result.interrupted ?? failedIds[0];
+    const detail = result.errors[id].slice(0, 100);
+    const status = result.interrupted ? '操作已中止' : `未完成 ${failedIds.length} 个`;
+    toast(`${summary}。${status}。ID ${id}：${detail}`, true);
   }
   on('offset-read', async () => showOffsetResult(await servoPanel.readOffsets(), '读取'));
   on('offset-save', () => {
@@ -569,8 +574,8 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
     });
   });
   async function applyOffsetProfile(values) {
-    if (!await confirmAction('加载位置偏差', `将向 ${Object.keys(values).length} 个舵机写入并读回位置偏差。继续？`)) return;
-    showOffsetResult(await servoPanel.applyOffsets(values), '写入并读回');
+    if (!await confirmAction('加载位置偏差', `将核对 ${Object.keys(values).length} 个舵机的位置偏差，有变化时在扭矩开启的条件下写入。继续？`)) return;
+    showOffsetResult(await servoPanel.applyOffsets(values), '确认');
   }
   on('offset-load', () => chooseLocation('加载偏差', async () => {
     const file = await chooseLocalFile();

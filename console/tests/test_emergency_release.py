@@ -159,6 +159,38 @@ class EmergencyReleaseTests(unittest.TestCase):
         self.assertTrue(release.result(1)["verified"])
         self.assertEqual(self.hardware.actions, ["prepare", "release_all"])
 
+    def test_action_starts_while_the_first_servo_scan_is_pending(self):
+        hardware = WaitingHardware()
+        scan_started, finish_scan = threading.Event(), threading.Event()
+        sample = hardware.sample
+
+        def scan():
+            scan_started.set()
+            if not finish_scan.wait(2):
+                raise RuntimeError("Test did not finish the first scan")
+            return sample()
+
+        hardware.sample = scan
+        controller = Controller(hardware, 20, demo=True)
+        self.addCleanup(controller.close)
+        self.addCleanup(hardware.proceed.set)
+        self.addCleanup(finish_scan.set)
+        self.assertTrue(scan_started.wait(1))
+        self.assertFalse(controller.snapshot("test")["online"])
+        controller.arm("test", True)
+
+        start = controller.enqueue_action({
+            "operation": "start", "document": self.action_document()}, "test")
+        finish_scan.set()
+        hardware.proceed.set()
+        self.assertEqual(start.result(1)["state"], "playing")
+        deadline = time.monotonic() + 1
+        while controller.playback.snapshot()["state"] == "playing":
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.002)
+        self.assertEqual(controller.playback.snapshot()["state"], "completed")
+        self.assertEqual(hardware.actions, ["prepare", "frame"])
+
     def test_stopping_playback_cancels_frame_before_dispatch(self):
         start = self.controller.enqueue_action({
             "operation": "start", "document": self.action_document(), "loop": True}, "test")

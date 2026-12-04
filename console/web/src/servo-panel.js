@@ -44,7 +44,7 @@ export function createServoPanel({ request, toast, context, select, iconsRefresh
   const locked = new Set();
   const sliderTrack = createSliderTrack();
   let activeTarget = null, activeOffset = null, offsetWriting = false, operation = 0;
-  let offsetRead = false, generation = 0, playbackVisualControls = null, playbackVisualReleaseAt = null;
+  let offsetRead = null, generation = 0, playbackVisualControls = null, playbackVisualReleaseAt = null;
   let playbackPending = false, lastPlaybackUpdate = null, frameGraceUntil = 0;
   const cardLayout = createServoLayout({ viewport, canvas: container, scaleInput,
     layoutLockButton: document.getElementById('servo-layout-lock'),
@@ -273,22 +273,20 @@ export function createServoPanel({ request, toast, context, select, iconsRefresh
     syncInputs(row.offsetSlider, row.offsetInput, register.value);
   }
 
-  async function readOffset(row) {
+  function readOffset(row) {
     const revision = row.revision, currentGeneration = generation;
-    offsetRead = true;
-    try {
-      const result = await request('command', { action: 'registers', id: row.joint.id });
+    offsetRead = request('command', { action: 'registers', id: row.joint.id }).then(result => {
       const register = result.registers.find(item => item.address === 31);
       if (currentGeneration === generation && revision === row.revision) showOffsetRegister(row, register);
-    } catch (error) {
+    }).catch(error => {
       if (currentGeneration === generation && revision === row.revision) {
         row.offsetError = error.message;
         row.nextRead = performance.now() + 2000;
       }
-    } finally {
-      offsetRead = false;
+    }).finally(() => {
+      offsetRead = null;
       update();
-    }
+    });
   }
 
   function update() {
@@ -463,10 +461,11 @@ export function createServoPanel({ request, toast, context, select, iconsRefresh
   }
 
   async function readOffsets() {
-    if (operation || offsetRead || offsetWriting || context().state?.action_playback?.state === 'playing') throw new Error('设备正在执行其他操作');
+    if (operation || offsetWriting || context().state?.action_playback?.state === 'playing') throw new Error('设备正在执行其他操作');
     cancel(); operation++; update();
     const values = {}, errors = {};
     try {
+      await offsetRead;
       for (const [id, row] of rows) {
         if (row.element.hidden) continue;
         if (!servo(id)?.valid) {
@@ -479,8 +478,8 @@ export function createServoPanel({ request, toast, context, select, iconsRefresh
           row.revision++;
           values[id] = row.offsetValue;
         } catch (error) {
-          if (!error.servoError) throw error;
-          errors[id] = error.message;
+          row.offsetError = errors[id] = error.name === 'TimeoutError' ? '等待设备响应超时，请重试读取' : error.message;
+          if (!error.servoError) return { values, errors, interrupted: id };
         }
       }
       return { values, errors };
@@ -489,51 +488,33 @@ export function createServoPanel({ request, toast, context, select, iconsRefresh
 
   async function applyOffsets(values) {
     const { info, state, armed, fresh } = context();
-    if (!armed || !fresh || info?.readonly || operation || state?.action_playback?.state === 'playing') throw new Error('设备尚未就绪');
+    if (!armed || !fresh || info?.readonly || operation || offsetWriting || state?.action_playback?.state === 'playing') throw new Error('设备尚未就绪');
     const entries = Object.entries(values);
     const register = info.registers.find(item => item.address === 31);
     if (!entries.length || entries.some(([, value]) => !Number.isInteger(value) || value < register.minimum || value > register.maximum)) {
       throw new Error('偏差文件包含无效数值');
     }
     cancel(); operation++; update();
-    const confirmed = {}, errors = {}, ready = [];
+    const confirmed = {}, errors = {};
     try {
+      await offsetRead;
       for (const [key, value] of entries) {
         const id = Number(key), row = rows.get(id);
-        if (!row || !servo(id)?.valid || locked.has(id) || row.element.hidden || servo(id)?.torque !== 1) {
-          errors[id] = '未连接、已锁定、隐藏或扭矩未开启';
+        if (!row || !servo(id)?.valid || locked.has(id) || row.element.hidden) {
+          errors[id] = '未连接、已锁定或隐藏';
           continue;
         }
         try {
-          if (row.offsetValue === null) {
-            const data = await request('command', { action: 'registers', id });
-            showOffsetRegister(row, data.registers.find(item => item.address === 31));
-          }
-          const { min, max } = row.offsetSlider;
-          if (value < Number(min) || value > Number(max)) {
-            errors[id] = `位置偏差须在 ${min}～${max} 步之间`;
-            continue;
-          }
-          ready.push([id, value]);
-        } catch (error) {
-          if (!error.servoError) throw error;
-          errors[id] = error.message;
-        }
-      }
-      for (const [id, value] of ready) {
-        const row = rows.get(id);
-        try {
-          const result = await request('command', { action: 'write_register', id, address: 31, value });
+          // The first write request can spend up to six seconds invalidating robotd's rest state.
+          const result = await request('command', { action: 'write_register', id, address: 31, value, offset_profile: true }, 12000);
           if (!result.verified) throw new Error('写入未确认');
-          row.offsetValue = value; row.offsetError = ''; row.revision++;
-          syncInputs(row.offsetSlider, row.offsetInput, value);
+          showOffsetRegister(row, result);
+          row.revision++;
           confirmed[id] = value;
         } catch (error) {
-          row.offsetValue = null; row.nextRead = 0; row.revision++;
-          if (!error.servoError) {
-            throw new Error(`ID ${id} 写入失败，已确认 ${Object.keys(confirmed).length} 个：${error.message}`);
-          }
-          errors[id] = error.message;
+          row.offsetValue = null; row.nextRead = performance.now() + 2000; row.revision++;
+          row.offsetError = errors[id] = error.name === 'TimeoutError' ? '等待设备响应超时，请先重新读取位置偏差' : error.message;
+          if (!error.servoError) return { values: confirmed, errors, interrupted: id };
         }
       }
       return { values: confirmed, errors };
@@ -544,7 +525,7 @@ export function createServoPanel({ request, toast, context, select, iconsRefresh
     const values = {};
     for (const [id, row] of rows) {
       if (row.element.hidden || !servo(id)?.valid || !Number.isInteger(row.offsetValue)) continue;
-      values[id] = Number(row.offsetSlider.value);
+      values[id] = row.offsetValue;
     }
     if (!Object.keys(values).length) throw new Error('没有可保存的舵机偏差');
     return values;

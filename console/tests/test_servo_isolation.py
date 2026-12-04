@@ -5,6 +5,7 @@ import threading
 import unittest
 from unittest.mock import Mock
 
+from app.actions.action_documents import ActionDocuments
 from app.actions.action_playback import ActionPlayback
 from app.robot.controller import Controller
 from app.robot.hardware import Hardware, NoServoReply, RegisterReadTimeout
@@ -210,6 +211,58 @@ class ServoIsolationTests(unittest.TestCase):
         hardware.read = Mock(return_value=b'\x01')
         hardware.require_restored_offset_lock(21)
         hardware.write_verified.assert_called_once_with(21, 55, b'\x01')
+
+    def test_saved_offset_profile_round_trips_with_torque_off_when_unchanged(self):
+        with TemporaryDirectory() as directory:
+            documents = ActionDocuments(Path(directory) / 'action-groups')
+            content = documents.handle({'operation': 'serialize_offsets', 'offsets': {'35': -256}})['content']
+            profile = documents.handle({'operation': 'parse_offsets', 'content': content})['offsets']
+        self.assertEqual(profile, {35: -256})
+
+        hardware = Hardware.__new__(Hardware)
+        hardware.pending_offset_locks = {}
+        hardware.read_configuration = Mock(return_value=b'\x01\x01' + bytes(26) + b'\x00\x09')
+        hardware.read = Mock(return_value=b'\x00')
+        hardware.send_write = Mock()
+        command = {'address': 31, 'value': profile[35], 'offset_profile': True}
+        result = hardware.write_register(35, command)
+        self.assertTrue(result['verified'])
+        self.assertEqual((result['minimum'], result['maximum']), (-256, 256))
+        hardware.read.assert_not_called()
+        with self.assertRaisesRegex(ServoOperationError, '扭矩'):
+            hardware.write_register(35, dict(command, value=-255))
+        hardware.send_write.assert_not_called()
+
+    def test_offset_profile_restores_the_lock_after_verified_or_failed_writes(self):
+        for accepts_offset in (True, False):
+            with self.subTest(accepts_offset=accepts_offset):
+                hardware = Hardware.__new__(Hardware)
+                hardware.offset_lock_cache = {}
+                hardware.pending_offset_locks = {}
+                raw = bytearray(71)
+                raw[3:5] = b'\x01\x01'
+                raw[40] = raw[55] = 1
+
+                def read(device_id, address, length):
+                    return bytes(raw[address:address + length])
+
+                def write(device_id, address, data):
+                    if address == 55 or accepts_offset:
+                        raw[address:address + len(data)] = data
+
+                hardware.read = read
+                hardware.send_write = Mock(side_effect=write)
+                command = {'address': 31, 'value': 10, 'offset_profile': True}
+                if accepts_offset:
+                    self.assertTrue(hardware.write_register(35, command)['verified'])
+                else:
+                    with self.assertRaisesRegex(ServoOperationError, '寄存器读回不一致'):
+                        hardware.write_register(35, command)
+                self.assertEqual([call.args for call in hardware.send_write.call_args_list],
+                                 [(35, 55, b'\x00'), (35, 31, b'\x0a\x00'), (35, 55, b'\x01')])
+                self.assertEqual(raw[40], 1)
+                self.assertEqual(raw[55], 1)
+                self.assertIsNone(hardware.offset_lock)
 
 
 if __name__ == '__main__':

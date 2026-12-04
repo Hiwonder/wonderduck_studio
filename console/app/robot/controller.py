@@ -220,10 +220,20 @@ class DemoHardware(ServoLayout):
             address = integer(command.get("address"), 0, 70, "地址")
             if address not in BY_ADDRESS:
                 raise ValueError("未定义的寄存器地址")
-            if address == 31 and b[40] != 1:
-                raise ValueError("请先开启所选舵机扭矩")
             r = register_definition(address, b[33], servo_version=tuple(b[3:5]))
             value = command.get("value")
+            if address == 31:
+                try:
+                    data = encode_register(r, value)
+                except ValueError as error:
+                    raise ServoOperationError(str(error)) from error
+                profile = command.get("offset_profile") is True
+                if b[40] != 1 and not (profile and b[31:33] == data):
+                    message = "位置偏差不同，请先开启所选舵机扭矩" if profile else "请先开启所选舵机扭矩"
+                    raise ServoOperationError(message)
+                b[31:33] = data
+                return dict(verified=True, demo=True, id=device_id, previous_id=device_id, action=action,
+                            address=31, value=value, minimum=r["minimum"], maximum=r["maximum"])
             data = encode_register(r, value)
             if address == 5 and value != device_id and (value in self.raw or value == 200):
                 raise ValueError("总线设备 ID 必须唯一")
@@ -330,9 +340,11 @@ class Controller:
         with self.lock:
             return self.owner == client and time.monotonic() < self.armed_until
 
-    def unavailable_servo_ids(self):
+    def unavailable_servo_ids(self, *, allow_unsampled=False):
         """Select individual failures from the most recent maintenance scan."""
         with self.lock:
+            if allow_unsampled and "sampled_monotonic" not in self.state:
+                return set()
             rows = self.state.get("servos", [])
             online = self.state.get("online") is True
             by_id = {row.get("id"): row for row in rows if isinstance(row, dict)}
@@ -606,7 +618,9 @@ class Controller:
             known_ids.update(IDS)
         if not set(locked).issubset(known_ids):
             raise ValueError("锁定列表包含未知舵机")
-        unavailable = self.unavailable_servo_ids() | (known_ids - detected_ids)
+        # The action library can start before the maintenance worker publishes
+        # its first scan. Playback checks servo mode and torque on the bus.
+        unavailable = self.unavailable_servo_ids(allow_unsampled=True) | (known_ids - detected_ids)
         frames = action_frames(document, known_ids, locked)
         errors = {device_id: "未连接或数据已过期" for _, targets in frames
                   for device_id in targets if device_id in unavailable}
