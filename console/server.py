@@ -714,7 +714,7 @@ def main():
     head_imu_enabled = sensor_enabled("WONDERDUCK_UNOQ_HEAD_IMU_ENABLED")
     controller = create_controller(args, tof_enabled=tof_enabled)
     camera = None if args.studio else Camera()
-    tof = TofReader(demo=args.demo) if tof_enabled and not args.studio else None
+    tof = TofReader(demo=args.demo) if tof_enabled and not args.robotd_socket else None
     auxiliary_imu = create_auxiliary_imu(args) if head_imu_enabled else None
     secure_transport = None
     try:

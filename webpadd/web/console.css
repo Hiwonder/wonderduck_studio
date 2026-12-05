@@ -251,9 +251,16 @@ output { font-variant-numeric: tabular-nums; }
 .route-flow span { display: flex; align-items: center; gap: 6px; font-size: var(--font-note); white-space: nowrap; }
 .route-flow b { color: var(--accent); font-size: var(--font-note); font-variant-numeric: tabular-nums; }
 .route-flow .icon { width: 13px; flex-basis: 13px; color: var(--muted); }
+.maze-panel { --maze-input-width: 90px; }
 .maze-settings { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 6px; }
-.maze-settings label { display: flex; justify-content: space-between; align-items: center; gap: 10px; color: var(--muted); font-size: var(--font-body); }
-.maze-settings .speed-input { width: 90px; }
+.maze-settings label { display: flex; justify-content: space-between; align-items: center; gap: 10px; color: var(--muted); font-size: var(--font-body); white-space: nowrap; }
+.maze-panel .speed-input { width: var(--maze-input-width); justify-self: end; }
+.tof-calibration { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) max-content var(--maze-input-width); align-items: center; gap: 8px; }
+html:not([data-debug-mode="on"]) .tof-calibration { display: none; }
+.tof-calibration .action { padding-inline: 4px; white-space: nowrap; }
+@media (max-width: 360px) {
+  .tof-calibration { gap: 4px; }
+}
 .maze-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; flex-shrink: 0; margin-top: auto; padding-top: 12px; border-top: 1px solid var(--line); }
 .maze-actions .action { width: 100%; }
 .feature-parameter-reset { grid-column: 1 / -1; }
@@ -382,7 +389,9 @@ body[data-console-page="system"] .system-panel { grid-column: 1; grid-row: 1 / -
   .tracking-pid { margin: 8px 0; gap: 8px; } .tracking-pid fieldset { padding: 6px 8px; } .tracking-pid label { margin: 9px 0; }
   .route-flow { padding: 9px 10px; margin: 0; } .route-flow span { font-size: var(--font-note); } .route-flow b { font-size: var(--font-meta); }
   .maze-settings { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0; }
-  .maze-settings label { display: grid; gap: 4px; font-size: var(--font-body); } .maze-settings .speed-input { width: 100%; padding: 4px 6px; }
+  .maze-panel { --maze-input-width: 66px; }
+  .maze-settings label { display: grid; justify-content: stretch; gap: 4px; font-size: var(--font-body); }
+  .maze-settings .speed-input { padding: 4px 6px; }
   .maze-intro { display: none; }
   body[data-console-page="system"] .workspace { grid-template-rows: minmax(0, 1fr); }
   .system-panel .panel-heading .status-note { max-width: 150px; font-size: var(--font-meta); text-align: right; }
@@ -454,7 +463,9 @@ body[data-console-page="system"] .system-panel { grid-column: 1; grid-row: 1 / -
   .tracking-pid label { margin: 5px 0; font-size: var(--font-body); }
   .route-flow { padding: 7px 9px; margin: 0; } .route-flow span { font-size: var(--font-meta); }
   .maze-settings { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 10px; margin: 0; }
-  .maze-settings label { font-size: var(--font-body); } .maze-settings .speed-input { width: 60px; padding: 3px; font-size: var(--font-body); }
+  .maze-panel { --maze-input-width: 66px; }
+  .maze-settings label { display: grid; justify-content: stretch; gap: 4px; font-size: var(--font-body); }
+  .maze-settings .speed-input { padding: 3px 6px; font-size: var(--font-body); }
   .settings-card { padding: 10px; }
   .obstacle-controls { margin-top: 10px; gap: 7px; }
   .obstacle-controls label, .obstacle-controls output { font-size: var(--font-body); }
@@ -492,8 +503,6 @@ input:disabled { color: #b9c5d3; }
 }
 @media (max-width: 600px) and (max-height: 650px) {
   .maze-panel { gap: 6px; }
-  .maze-settings label { display: grid; grid-template-columns: minmax(0, 1fr) 54px; align-items: center; gap: 5px; }
-  .maze-settings .speed-input { width: 54px; }
   .route-flow { padding: 5px 6px; }
   .tracking-pid { margin: 0; }
   .tracking-pid fieldset { padding: 4px; }

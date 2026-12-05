@@ -285,8 +285,17 @@
 <label>回正等待 (ms) <input class="speed-input" data-maze="restore_ms" min="0" step="1" type="number" value="1000"/></label>
 <label>转弯预转 (ms) <input class="speed-input" data-maze="turn_initial_ms" min="0" step="1" type="number" value="400"/></label>
 <label>畅通后续转 (ms) <input class="speed-input" data-maze="turn_final_ms" min="0" step="1" type="number" value="600"/></label>
+<form class="tof-calibration" id="tof-calibration">
+<label for="tof-reference-distance">实际距离 (cm)</label>
+<button class="action" type="submit">校准 ToF</button>
+<input class="speed-input" id="tof-reference-distance" type="number" min="2" max="250" step="0.1" value="20" required/>
+</form>
 </div>
-<div class="maze-actions"><button class="action feature-parameter-reset" disabled type="button" id="restore-maze-parameters">恢复参数</button><button class="action primary" disabled="" id="maze" type="button">开始避障</button><button class="action" disabled="" id="maze-stop" type="button">停止避障</button></div>
+<div class="maze-actions">
+<button class="action feature-parameter-reset" disabled type="button" id="restore-maze-parameters">恢复参数</button>
+<button class="action primary" disabled="" id="maze" type="button">开始避障</button>
+<button class="action" disabled="" id="maze-stop" type="button">停止避障</button>
+</div>
 </section>
 <section aria-label="系统设置" class="page-panel system-panel panel" data-console-panel="system" hidden="" id="console-page-system" role="tabpanel">
 <div class="panel-heading"><div class="heading-label"><h2><svg aria-hidden="true" class="icon section-icon"><use href="#icon-settings"></use></svg>系统设置</h2></div></div>
@@ -339,6 +348,7 @@
 </main>
 <dialog aria-labelledby="low-voltage-title" aria-describedby="low-voltage-message" class="relax-confirm" id="low-voltage-alert" role="alertdialog"><form method="dialog"><h2 id="low-voltage-title">低电量警报</h2><p id="low-voltage-message">电压过低，请及时充电。持续低压时，机器人将坐下并卸力。</p><div class="relax-confirm-actions"><button class="action primary" type="submit">知道了</button></div></form></dialog>
 <dialog aria-labelledby="motion-blocked-title" class="relax-confirm" id="motion-blocked"><form method="dialog"><h2 id="motion-blocked-title">请先启动</h2><p id="motion-blocked-text">机器人已休息，请点击启动后再操控。</p><div class="relax-confirm-actions"><button class="action primary" value="ok">知道了</button></div></form></dialog>
+<dialog aria-labelledby="tof-calibration-title" aria-describedby="tof-calibration-message" class="relax-confirm" id="tof-calibration-alert" role="alertdialog"><form method="dialog"><h2 id="tof-calibration-title">ToF 校准失败</h2><p id="tof-calibration-message"></p><div class="relax-confirm-actions"><button class="action primary" type="submit">知道了</button></div></form></dialog>
 <dialog aria-labelledby="shutdown-confirm-title" class="relax-confirm" id="shutdown-confirm"><form method="dialog"><h2 id="shutdown-confirm-title">确认关机</h2><p>机器人将先坐下并收回姿态，然后关闭系统。</p><div class="relax-confirm-actions"><button class="action" value="cancel">取消</button><button class="action primary" value="confirm">确认关机</button></div></form></dialog>
 <dialog aria-labelledby="licenses-title" class="licenses-dialog" id="licenses-dialog">
 <h2 id="licenses-title">软件许可证</h2>

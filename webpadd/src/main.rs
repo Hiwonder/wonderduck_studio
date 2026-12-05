@@ -15,7 +15,7 @@ use axum::extract::ws::{Message, WebSocket};
 use axum::extract::{RawQuery, State, WebSocketUpgrade};
 use axum::http::HeaderMap;
 use axum::response::{Html, IntoResponse};
-use axum::routing::get;
+use axum::routing::{get, post};
 use clap::Parser;
 use duck_ipc_proto as proto;
 use serde::de::DeserializeOwned;
@@ -627,6 +627,7 @@ fn router(state: AppState, media_port: u16) -> Router {
             }),
         )
         .route("/control", get(control_upgrade))
+        .route("/tof-calibration", post(commands::calibrate_tof))
         .route("/capabilities", get(|State(state): State<AppState>| async move {
             axum::Json(serde_json::json!({
                 "tof_enabled": state.capabilities.tof_enabled,

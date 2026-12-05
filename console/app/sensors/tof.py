@@ -15,6 +15,7 @@ import time
 WORKER_STATUSES = frozenset(('ok', 'out_of_range', 'invalid_data', 'not_detected',
                              'bus_unavailable', 'communication_error', 'permission_error',
                              'dependency_error', 'timeout', 'error'))
+TOF_OFFSET_PATH = Path('/etc/robot/robotd.tof-offset-mm')
 
 
 def reading_state(distance, sampled_monotonic):
@@ -113,6 +114,13 @@ class TofReader:
         state['age_ms'] = round((time.monotonic() - sampled) * 1000) if sampled else None
         if state['status'] in ('ok', 'out_of_range') and (sampled is None or state['age_ms'] > 1500):
             state.update(status='stale', valid=False, error='TOF数据已过期')
+        if state['valid']:
+            try:
+                offset = int(TOF_OFFSET_PATH.read_text(encoding='ascii'))
+                if -2480 <= offset <= 2480:
+                    state['distance_mm'] = max(20, min(2500, state['distance_mm'] + offset))
+            except (OSError, ValueError):
+                pass
         return state
 
     def close(self):

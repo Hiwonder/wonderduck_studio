@@ -2,6 +2,24 @@
 
 use super::*;
 
+pub(super) async fn calibrate_tof(
+    State(state): State<AppState>,
+    axum::Json(params): axum::Json<proto::TofCalibrationParams>,
+) -> axum::Json<proto::IntentResult> {
+    let result = timeout(ACTION_TIMEOUT, async {
+        let stream = UnixStream::connect(&state.socket).await.map_err(|error| error.to_string())?;
+        let (read, mut write) = stream.into_split();
+        send_request(&mut BufReader::new(read), &mut write, 1, &proto::Call::RobotCalibrateTof(params)).await
+    }).await;
+    axum::Json(match result {
+        Ok(Ok(result)) => result,
+        error => {
+            tracing::warn!(?error, "ToF calibration request failed");
+            proto::IntentResult::refused("ToF 校准请求失败，请重试")
+        }
+    })
+}
+
 pub(super) async fn leave_studio_workspace(session: u64, request_id: u64, return_tracking_head_home: bool, state: &AppState) -> ServerMessage {
     let failure = |reason| ServerMessage::StudioLeaveResult { request_id, accepted: false, reason: Some(reason) };
     let generation = {

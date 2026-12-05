@@ -1550,6 +1550,35 @@ import { bindMotionInput } from './motion-input.js';
           session.send({ type: 'maze', action, ...pages.maze.settings, linear_speed: linearSpeed, angular_speed: turnSpeed });
         }
       };
+      const tofCalibration = document.querySelector('#tof-calibration');
+      const tofReference = document.querySelector('#tof-reference-distance');
+      const tofCalibrationAlert = document.querySelector('#tof-calibration-alert');
+      tofCalibration.addEventListener('submit', async event => {
+        event.preventDefault();
+        const button = event.submitter || tofCalibration.querySelector('button[type="submit"]');
+        if (button.disabled || !tofEnabled || !studioActive
+            || document.documentElement.dataset.debugMode !== 'on') return;
+        button.disabled = true;
+        try {
+          const response = await fetch('/tof-calibration', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ reference_mm: Math.round(tofReference.valueAsNumber * 10) }),
+            signal: AbortSignal.timeout(5000),
+          });
+          if (!response.ok) throw new Error('ToF 校准请求失败，请重试');
+          const result = await response.json();
+          if (!result.accepted) throw new Error(result.reason || 'ToF 校准请求失败，请重试');
+          setNotice('ToF 校准已保存');
+        } catch (error) {
+          const message = ['当前没有有效的 ToF 距离，请放好物体后重试', '无法保存 ToF 校准', '实际距离须在 2 至 250 cm 之间']
+            .includes(error.message) ? error.message : 'ToF 校准请求失败，请重试';
+          setText(document.querySelector('#tof-calibration-message'), message);
+          if (document.body.dataset.consolePage === 'maze' && !tofCalibrationAlert.open) tofCalibrationAlert.showModal();
+        } finally {
+          button.disabled = false;
+        }
+      });
       const stopMaze = (send = true) => {
         mazeRun.stop(send ? () => sendMaze('stop') : null, session.open);
         mazeStatus.textContent = '';
@@ -2107,7 +2136,7 @@ import { bindMotionInput } from './motion-input.js';
           return Number.isFinite(status.tof_distance_mm) ? `${status.tof_distance_mm} mm` : '数据异常';
         }
         const labels = {unknown: '暂无数据', unavailable: '设备不可用', error: '测距异常',
-          filtering: '正在采样', invalid: '超出测量范围', out_of_range: '超出测量范围'};
+          filtering: '正在采样', invalid: '无有效测距', out_of_range: '超出测量范围'};
         return Object.hasOwn(labels, status.tof_sensor_status) ? labels[status.tof_sensor_status]
           : status.tof_sensor_status == null ? '暂无数据' : '状态异常';
       };
@@ -2226,7 +2255,8 @@ import { bindMotionInput } from './motion-input.js';
         setStatusValue(rpyStatus, formatRpy(status.imu_quat));
         setStatusValue(tofDistance, tofMessage(status));
         if (mazeRun.active) setText(mazeStatus, status.tracking_phase === 'fallen' ? '正在起身，站稳后继续'
-          : connected && typeof status.tof_distance_mm === 'number' ? '避障行走中' : '测距不可用，等待恢复');
+          : !connected ? '服务断开'
+          : Number.isFinite(status.tof_distance_mm) ? '避障行走中' : '避障行走中，暂无有效测距');
         setText(obstacleState, connected && status.obstacle_active === true ? "避障中" : "");
         const safety = status.fallen === true ? "已倒下" : status.limp === true ? "已泄力" : status.fallen === false ? "正常" : "--";
         setStatusValue(safetyStatus, safety, safety === "正常" ? "good" : safety === "--" ? "" : "warn");
