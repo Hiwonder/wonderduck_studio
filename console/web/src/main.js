@@ -35,6 +35,17 @@ const setText = (id, value) => {
 const fontFamily = getComputedStyle(document.documentElement).fontFamily;
 const client = sessionStorage.getItem('console-client') || crypto.randomUUID?.() || `client-${Date.now()}-${Math.random()}`;
 sessionStorage.setItem('console-client', client);
+const workspacePreferenceKey = 'studio-workspace';
+const debugModePreferenceKey = 'studio-debug-mode';
+
+function readPreference(key) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+
+function savePreference(key, value) {
+  try { localStorage.setItem(key, value); } catch { /* Keep the preference for the current page. */ }
+}
+
 let info, state, selected = [], armed = false;
 const headImuEnabled = () => info?.head_imu_enabled !== false;
 let token = '', lastImuKey = '', lastGood = 0, responseSequence = 0, lastAuxSequence = -1;
@@ -325,11 +336,14 @@ $('language-toggle').addEventListener('click', () => setLanguage(getLanguage() =
 updateLanguageToggle(getLanguage());
 
 const sidebarDebugMode = $('sidebar-debug-mode');
-sidebarDebugMode.checked = false;
+sidebarDebugMode.checked = readPreference(debugModePreferenceKey) === '1';
 function syncDebugMode() {
   notifyFrames('studio-debug-mode', { enabled: sidebarDebugMode.checked });
 }
-sidebarDebugMode.addEventListener('change', syncDebugMode);
+sidebarDebugMode.addEventListener('change', () => {
+  savePreference(debugModePreferenceKey, sidebarDebugMode.checked ? '1' : '0');
+  syncDebugMode();
+});
 
 function notifyControlAction(result) {
   const frame = $('control-workspace');
@@ -741,6 +755,7 @@ const workspaces = createWorkspaceController({
     if (info) workspaceVisuals.preview(page);
   },
   onSelection(previous, page) {
+    if (info?.studio) savePreference(workspacePreferenceKey, page);
     if (previous === 'debug' && page !== 'debug') selected = [];
     highlightSelectedJoints();
   },
@@ -1083,8 +1098,11 @@ async function init() {
     updateCameraPreview();
     applyMode();
     servoPanel.reset(info.joints); actionEditor.render();
-    if (info.studio) await workspaces.select('control');
-    else {
+    if (info.studio) {
+      const savedWorkspace = readPreference(workspacePreferenceKey);
+      const available = Array.from(document.querySelectorAll('.workspace-nav button[data-workspace]:not([hidden])'));
+      await workspaces.select(available.some(button => button.dataset.workspace === savedWorkspace) ? savedWorkspace : 'control');
+    } else {
       workspaceVisuals.preview(workspaces.current);
       await renewControl();
     }
