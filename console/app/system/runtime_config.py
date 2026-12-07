@@ -17,19 +17,33 @@ DEFAULT_PALETTE = "yellow_black"
 DEFAULT_PALETTE_PATH = Path.home() / ".config" / "wonderduck-studio" / "model-palette.json"
 DEFAULT_NETWORK_ANNOUNCEMENT_PATH = Path.home() / ".config" / "wonderduck-studio" / "network-announcement.json"
 DEFAULT_LANGUAGE_PATH = Path.home() / ".config" / "wonderduck-studio" / "language.json"
+BOOT_ID_PATH = Path("/proc/sys/kernel/random/boot_id")
+
+
+def boot_id():
+    try:
+        return BOOT_ID_PATH.read_text(encoding="ascii").strip() or None
+    except OSError:
+        return None
 
 
 class StudioLanguageStore:
     def __init__(self, path=DEFAULT_LANGUAGE_PATH):
         self.path = Path(path)
         self.lock = threading.Lock()
-        self.language = None
+        self.language = "zh"
+        self.default_language = None
+        self.active_boot_id = None
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
             language = data.get("language") if isinstance(data, dict) else None
-            if language not in ("zh", "en"):
+            default = data.get("default_language") if isinstance(data, dict) else None
+            if language not in ("zh", "en") or default not in (None, "zh", "en"):
                 raise ValueError("Studio 语言设置无效")
-            self.language = language
+            self.default_language = default
+            self.active_boot_id = data.get("boot_id")
+            current_boot = boot_id()
+            self.language = (default if default and current_boot and self.active_boot_id != current_boot else language)
         except FileNotFoundError:
             pass
         except (OSError, ValueError) as error:
@@ -37,16 +51,30 @@ class StudioLanguageStore:
 
     def snapshot(self):
         with self.lock:
-            return dict(language=self.language or "zh", configured=self.language is not None)
+            return dict(language=self.language, default_language=self.default_language,
+                        configured=self.default_language is not None)
 
-    def save(self, language, *, if_unset=False):
-        if language not in ("zh", "en") or type(if_unset) is not bool:
+    def save(self, language, *, make_default=False, if_unset=False):
+        if language not in ("zh", "en") or type(make_default) is not bool or type(if_unset) is not bool:
             raise ValueError("Studio 语言设置无效")
         with self.lock:
-            if language != self.language and (not if_unset or self.language is None):
-                write_setting(self.path, dict(language=language))
+            if if_unset and self.default_language is not None:
+                return dict(language=self.language, default_language=self.default_language, configured=True)
+            default = language if make_default and (not if_unset or self.default_language is None) else self.default_language
+            current_boot = boot_id()
+            if (language != self.language or default != self.default_language or not self.path.exists()
+                    or current_boot != self.active_boot_id):
+                data = dict(language=language)
+                if default is not None:
+                    data["default_language"] = default
+                if current_boot:
+                    data["boot_id"] = current_boot
+                write_setting(self.path, data)
                 self.language = language
-            return dict(language=self.language, configured=True)
+                self.default_language = default
+                self.active_boot_id = current_boot
+            return dict(language=self.language, default_language=self.default_language,
+                        configured=self.default_language is not None)
 
 
 def write_setting(path, data):

@@ -10,6 +10,7 @@ from app.robot.workspace_rest import ensure_rest, rest_status
 
 
 _restart_lock = threading.Lock()
+RESTART_REST_TIMEOUT = 10.0
 
 
 def _run(arguments, description):
@@ -21,6 +22,7 @@ def _run(arguments, description):
     if result.returncode:
         detail = result.stderr.strip() or result.stdout.strip()
         raise RuntimeError("{}{}".format(description, "：" + detail if detail else ""))
+    return result.stdout
 
 
 def _check_maintenance(path):
@@ -52,7 +54,7 @@ def restart_robotd(path):
         rest_warning = None
         try:
             guard.ensure(client)
-            ensure_rest(path)
+            ensure_rest(path, timeout=RESTART_REST_TIMEOUT)
         except TimeoutError:
             rest_warning = "等待机器人休息完成超时"
         except (OSError, RuntimeError, ValueError) as error:
@@ -70,15 +72,32 @@ def restart_robotd(path):
         if rest_warning:
             logging.warning("Restarting robotd before successful rest: %s", rest_warning)
         _check_maintenance(path)
-        _run(["sudo", "-n", "/usr/bin/systemctl", "daemon-reload"], "重载服务配置失败")
+        try:
+            reload_needed = _run(["/usr/bin/systemctl", "show", "robotd.service",
+                                  "--property=NeedDaemonReload", "--value"], "读取服务配置状态失败").strip()
+        except RuntimeError:
+            reload_needed = "yes"
+        if reload_needed != "no":
+            _run(["sudo", "-n", "/usr/bin/systemctl", "daemon-reload"], "重载服务配置失败")
         # PID 1 owns the delayed restart, so the HTTP server can reply before
         # robotd and its child processes are stopped.
-        _run(["sudo", "-n", "/usr/bin/systemd-run", "--unit=wonderduck-robotd-restart",
-              "--on-active=2s", "--timer-property=RemainAfterElapse=no", "--collect",
-              "/usr/bin/systemctl", "restart", "robotd.service"], "安排服务重启失败")
+        command = ["/usr/bin/systemd-run", "--unit=wonderduck-robotd-restart", "--on-active=2s",
+                   "--timer-property=AccuracySec=100ms", "--timer-property=RemainAfterElapse=no",
+                   "--collect", "/usr/bin/systemctl", "restart", "robotd.service"]
+        guard_expiry_seconds = 35
+        try:
+            # Older UNO Q images allow only the previous exact command in
+            # sudoers. Probe before scheduling to avoid losing restart support.
+            _run(["sudo", "-n", "-l", "--", *command], "检查服务重启权限失败")
+        except RuntimeError:
+            logging.warning("Precise restart timer is not authorized; using the existing timer")
+            command.remove("--timer-property=AccuracySec=100ms")
+            # Default systemd timer accuracy can add up to a minute.
+            guard_expiry_seconds = 95
+        _run(["sudo", "-n", *command], "安排服务重启失败")
         # The socket guard normally disappears with robotd. Release it if the
         # scheduled job never stops the service.
-        expiry = threading.Timer(35, release)
+        expiry = threading.Timer(guard_expiry_seconds, release)
         expiry.daemon = True
         expiry.start()
         scheduled = True

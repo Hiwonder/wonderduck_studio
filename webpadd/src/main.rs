@@ -573,8 +573,11 @@ async fn main() -> ExitCode {
         ));
     }
     tokio::spawn(low_voltage_status_worker(args.socket.clone(), status_tx.clone(), state.low_voltage_lock.clone()));
+    if let Some(directory) = std::env::var_os("RUNTIME_DIRECTORY") {
+        let path = PathBuf::from(directory).join("device-settings.sock");
+        tokio::spawn(settings::serve_imports(path, args.socket.clone(), state.clone()));
+    }
     tokio::spawn(health_worker(args.socket, status_tx));
-
     tracing::info!(address = %args.listen, "serving LAN browser control");
     let server = axum::serve(listener, router(state, args.media_port))
         .with_graceful_shutdown(shutdown_signal());

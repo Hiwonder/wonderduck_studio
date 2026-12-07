@@ -895,7 +895,8 @@ class StudioController:
         action = command.get("action")
         if action == "servo_debug":
             allowed = {"action"}
-        elif action in ("imu_sample", "calibration_start", "calibration_restore", "calibration_next", "calibration_cancel"):
+        elif action in ("imu_sample", "calibration_start", "calibration_restore", "calibration_import",
+                        "calibration_next", "calibration_cancel"):
             allowed = {"calibration"}
         else:
             allowed = {"action", "debug"}

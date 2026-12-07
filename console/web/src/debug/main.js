@@ -126,7 +126,9 @@ function refreshSession() {
     sessionRefresh = request('info').then(updated => {
       info = updated;
       token = updated.token;
-      if (updated.studio_language?.configured) setLanguage(updated.studio_language.language);
+      if (window.parent === window && updated.studio_language?.configured) {
+        setLanguage(updated.studio_language.default_language || updated.studio_language.language);
+      }
       if (info.readonly) sliderTargets.clear();
       makeServoRows();
       selectServo(updated.joints.some(joint => joint.id === selected) ? selected : updated.joints[0].id);
@@ -782,7 +784,9 @@ function highlightSelectedJoint() {
 async function init() {
   try {
     info = await request('info'); token = info.token;
-    if (info.studio_language?.configured) setLanguage(info.studio_language.language);
+    if (window.parent === window && info.studio_language?.configured) {
+      setLanguage(info.studio_language.default_language || info.studio_language.language);
+    }
     parameterAddress = info.registers.find(r => r.writable)?.address ?? 5;
     makeServoRows(); selectServo(20); updateParameterEditor(); await renewControl(); poll();
   } catch (e) { toast(e.message, true); setTimeout(init, 3000); }

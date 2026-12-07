@@ -5,9 +5,12 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
+import time
 from pathlib import Path
 
 from app.system.runtime_config import RELEASE_VERSION, SHA256, software_build, software_version
@@ -18,6 +21,13 @@ UNIT = "wonderduck-software-update"
 STABLE_VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
 BACKUP_ID = re.compile(r"\.software-update-[A-Za-z0-9_]+")
 UPDATE_LOCK = threading.Lock()
+CLOCK_SYNC_LOCK = threading.Lock()
+CLOCK_SYNC_MARKER = Path("/run/systemd/timesync/synchronized")
+CLOCK_SYNC_TIMEOUT = 25
+UPDATE_HOSTS = {"gitee": "gitee.com", "github": "api.github.com"}
+NETWORK_CHECK_TIMEOUT = 5
+UPLOAD_LOCK = threading.Lock()
+OFFLINE_FILES = {"source": "source.tar", "build": "build.tar"}
 
 
 def available(root, compatible_path=Path("/proc/device-tree/compatible")):
@@ -47,6 +57,44 @@ def run_updater(command, timeout):
     return result.stdout
 
 
+def check_update_network(source):
+    # Bound DNS and TCP together. TLS validation needs the synchronized clock.
+    probe = "import socket, sys; socket.create_connection((sys.argv[1], 443), timeout=3).close()"
+    try:
+        subprocess.run([sys.executable, "-c", probe, UPDATE_HOSTS[source]],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       check=True, timeout=NETWORK_CHECK_TIMEOUT)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RuntimeError("设备无法连接更新服务器，请检查网络连接后重试") from error
+
+
+def clock_sync_stamp():
+    try:
+        marker = CLOCK_SYNC_MARKER.stat()
+    except FileNotFoundError:
+        return None
+    # timesyncd touches this file on every successful NTP reply.
+    return marker.st_ino, marker.st_mtime_ns
+
+
+def synchronize_clock():
+    previous = clock_sync_stamp()
+    deadline = time.monotonic() + CLOCK_SYNC_TIMEOUT
+    with CLOCK_SYNC_LOCK:
+        current = clock_sync_stamp()
+        if current is not None and current != previous:
+            return
+        if time.monotonic() < deadline:
+            _run(["sudo", "-n", "/usr/bin/systemctl", "restart", "systemd-timesyncd.service"],
+                 "启动网络时间同步失败")
+            while time.monotonic() < deadline:
+                current = clock_sync_stamp()
+                if current is not None and current != previous:
+                    return
+                time.sleep(.25)
+    raise RuntimeError("网络时间同步超时，请检查设备是否能访问互联网后重试")
+
+
 def active():
     result = subprocess.run(
         ["/usr/bin/systemctl", "is-active", f"{UNIT}.service", f"{UNIT}.timer"],
@@ -60,7 +108,100 @@ def status(root):
         job = json.loads((root / ".software-update-status.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         job = None
-    return {"active": running, "current": software_version(root), "job": job}
+    return {"active": running, "current": software_version(root), "job": job,
+            "recovery_required": (root / ".software-update-recovery.json").exists(),
+            "observed_monotonic": time.monotonic()}
+
+
+def upload_location(root, client):
+    digest = hashlib.sha256(client.encode("utf-8")).hexdigest()
+    return root / (".software-update-upload-" + digest)
+
+
+def restore_abandoned_upload(root, location):
+    if location.exists() or active() or (root / ".software-update-recovery.json").exists():
+        return
+    for job in sorted(root.glob(".software-update-offline-*"), key=lambda path: path.stat().st_mtime, reverse=True):
+        if job.is_symlink() or not job.is_dir():
+            continue
+        try:
+            if (job / "owner").read_text(encoding="ascii") == location.name:
+                job.rename(location)
+                return
+        except (OSError, UnicodeError):
+            continue
+
+
+def upload_package(root, client, kind, size, body):
+    if kind not in OFFLINE_FILES:
+        raise ValueError("离线更新包类型无效")
+    limit = (2 if kind == "source" else 1) * 1024 ** 3 + 128 * 1024
+    if not body or not 0 < size <= limit:
+        raise ValueError("离线更新包大小无效")
+    with UPLOAD_LOCK:
+        location = upload_location(root, client)
+        for directory in root.glob(".software-update-upload-*"):
+            if (directory != location and not directory.is_symlink() and directory.is_dir()
+                    and time.time() - directory.stat().st_mtime > 3600):
+                shutil.rmtree(directory)
+        location.mkdir(mode=0o700, exist_ok=True)
+        if location.is_symlink():
+            raise ValueError("离线更新暂存目录无效")
+        descriptor, name = tempfile.mkstemp(dir=location, prefix=".upload-")
+        temporary = Path(name)
+        try:
+            with os.fdopen(descriptor, "wb") as output:
+                while body.remaining:
+                    chunk = body.read(1024 * 1024)
+                    if not chunk:
+                        raise ValueError("离线更新包上传中断，请重新加载")
+                    output.write(chunk)
+            temporary.replace(location / OFFLINE_FILES[kind])
+        finally:
+            temporary.unlink(missing_ok=True)
+    return {"uploaded": True}
+
+
+def schedule_update(arguments, job_id, studio_port, socket_path):
+    _run(["sudo", "-n", "/usr/bin/systemd-run", f"--unit={UNIT}", "--on-active=2s",
+          "--timer-property=RemainAfterElapse=no", "--collect", f"--uid={os.geteuid()}",
+          *arguments, "--job-id", job_id, "--studio-port", str(studio_port),
+          "--robot-socket", str(socket_path)], "无法启动软件更新")
+
+
+def start_offline(root, client, updater, current_order, installed_digest, socket_path, studio_port):
+    with UPDATE_LOCK, UPLOAD_LOCK:
+        if active():
+            raise RuntimeError("软件更新正在进行")
+        if (root / ".software-update-recovery.json").exists():
+            raise RuntimeError("上次软件更新尚未恢复，请启动机器人服务以完成恢复")
+        uploads = upload_location(root, client)
+        if uploads.is_symlink():
+            raise ValueError("离线更新暂存目录无效")
+        paths = list(uploads / name for name in OFFLINE_FILES.values())
+        if not paths[0].is_file():
+            raise ValueError("请加载源码包")
+        if not paths[1].is_file():
+            raise ValueError("请加载构建包")
+        manifest = json.loads(run_updater(updater + ["--offline", *map(str, paths), "--preflight"], 150))
+        version, digest = manifest["version"], manifest["sha256"]
+        candidate = release_order(version)
+        if candidate < current_order:
+            raise ValueError("更新版本无效或低于当前版本")
+        if candidate == current_order and digest == installed_digest:
+            raise ValueError("当前已安装此构建")
+        job_id = secrets.token_hex(8)
+        job = root / (".software-update-offline-" + job_id)
+        (uploads / "owner").write_text(uploads.name, encoding="ascii")
+        uploads.rename(job)
+        try:
+            schedule_update(updater + ["--offline", *[str(job / name) for name in OFFLINE_FILES.values()],
+                                       "--version", version, "--expected-sha256", digest], job_id, studio_port, socket_path)
+        except RuntimeError:
+            if not active():
+                job.rename(uploads)
+                raise
+    return {"accepted": True, "job_id": job_id, "version": version}
 
 
 def rollback_backup(root):
@@ -90,30 +231,44 @@ def schedule(updater, socket_path, studio_port, args):
     with UPDATE_LOCK:
         if active():
             raise RuntimeError("软件更新正在进行")
+        root = Path(updater[1]).parent.parent
+        if (root / ".software-update-recovery.json").exists():
+            raise RuntimeError("上次软件更新尚未恢复，请启动机器人服务以完成恢复")
         run_updater(updater + ["--preflight"], 10)
         job_id = secrets.token_hex(8)
-        _run(["sudo", "-n", "/usr/bin/systemd-run", f"--unit={UNIT}", "--on-active=2s",
-              "--timer-property=RemainAfterElapse=no", "--collect", f"--uid={os.geteuid()}",
-              *updater, *args, "--job-id", job_id, "--studio-port", str(studio_port),
-              "--robot-socket", str(socket_path)],
-             "无法启动软件更新")
+        schedule_update(updater + args, job_id, studio_port, socket_path)
     return {"accepted": True, "job_id": job_id}
 
 
-def handle(root, socket_path, command, studio_port):
+def handle(root, socket_path, command, studio_port, client=""):
     language = command.get("language")
     if language not in ("zh", "en"):
         raise ValueError("更新语言无效")
     source = "gitee" if language == "zh" else "github"
-    updater = [sys.executable, str(root / "scripts" / "update.py"), "--source", source, "--lang", language]
+    updater = [sys.executable, str(root / "scripts" / "update.py"), "--lang", language]
+    if command.get("action") in ("offline-cancel", "offline-status"):
+        with UPDATE_LOCK, UPLOAD_LOCK:
+            location = upload_location(root, client)
+            restore_abandoned_upload(root, location)
+            if command["action"] == "offline-status":
+                valid = location.is_dir() and not location.is_symlink()
+                return {kind: valid and (location / name).is_file() for kind, name in OFFLINE_FILES.items()}
+            if location.is_dir() and not location.is_symlink():
+                shutil.rmtree(location)
+        return {"accepted": True}
     if command.get("action") == "rollback":
         backup = rollback_backup(root)
         if not backup or command.get("backup_id") != backup["id"]:
             raise ValueError("版本回退备份已变化，请重新确认")
-        return schedule(updater, socket_path, studio_port, ["--rollback", backup["id"]])
+        return schedule(updater + ["--source", source], socket_path, studio_port, ["--rollback", backup["id"]])
     current, installed_sha256 = software_build(root)
     current_order = release_order(current)
+    if command.get("action") == "offline-install":
+        return start_offline(root, client, updater, current_order, installed_sha256, socket_path, studio_port)
+    updater.extend(["--source", source])
     if command.get("action") == "check":
+        check_update_network(source)
+        synchronize_clock()
         latest = json.loads(run_updater(updater + ["--check"], 45))
         version, sha256 = latest["version"], latest.get("sha256")
         if not isinstance(sha256, str) or not SHA256.fullmatch(sha256):

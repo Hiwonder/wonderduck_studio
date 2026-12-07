@@ -685,7 +685,7 @@ class ModelManager:
 
     def apply(self, slot, source, length, filename=None, before_apply=None, *, expected_sha256=None,
               expected_current_sha256=None, expected_current_version=_UNSET,
-              allow_new_custom=False, model_version=None):
+              allow_new_custom=False, model_version=None, allow_version_downgrade=False):
         if type(length) is not int or length <= 0:
             raise ValueError("模型文件为空")
         if model_version is not None and (not isinstance(model_version, str) or not MODEL_VERSION.fullmatch(model_version)):
@@ -701,7 +701,7 @@ class ModelManager:
             current_version = recorded["version"] if recorded else None
             if expected_current_version is not _UNSET and current_version != expected_current_version:
                 raise ValueError("当前模型版本已变化，请重新检测更新")
-            if (model_version is not None and current_version is not None
+            if (not allow_version_downgrade and model_version is not None and current_version is not None
                     and tuple(map(int, model_version.split("."))) < tuple(map(int, current_version.split(".")))):
                 raise ValueError("在线模型版本低于当前版本")
             candidate, sha = self._stage(slot, source, length, filename)

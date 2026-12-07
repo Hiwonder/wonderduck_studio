@@ -1,0 +1,80 @@
+#software-update-progress {
+  width: min(560px, calc(100% - 32px));
+}
+.software-update-timing {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 24px;
+  margin: 14px 0;
+}
+.software-update-timing strong {
+  margin-inline-start: 5px;
+}
+.software-update-steps {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px 22px;
+  margin: 0;
+  padding-inline-start: 24px;
+}
+.software-update-steps li {
+  padding: 4px 0;
+}
+.software-update-steps [data-state="pending"] {
+  opacity: .65;
+}
+.software-update-steps [data-state="done"]::marker {
+  content: "✓  ";
+}
+.software-update-steps [data-state="current"],
+.software-update-steps [data-state="failed"] {
+  font-weight: 700;
+}
+#software-update-progress p {
+  margin: 10px 0;
+}
+#software-update-progress progress {
+  width: 100%;
+  accent-color: var(--green);
+}
+#software-update-activity {
+  border-block-start: 1px solid var(--line);
+  padding-block: 8px;
+}
+#software-update-activity summary {
+  cursor: pointer;
+}
+#software-update-log {
+  max-height: 7em;
+  margin: 6px 0 0;
+  padding-inline-start: 20px;
+  overflow-y: auto;
+}
+#software-update-error {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 460px) {
+  #software-update-progress {
+    padding: 16px;
+  }
+}
+
+.offline-update-files {
+  display: grid;
+  gap: 12px;
+  margin-block: 16px;
+}
+.offline-update-files > div {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 5px 12px;
+}
+.offline-update-files span,
+#offline-update-error {
+  overflow-wrap: anywhere;
+}
+.offline-update-files progress {
+  grid-column: 1 / -1;
+  width: 100%;
+}

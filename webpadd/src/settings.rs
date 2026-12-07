@@ -6,7 +6,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use axum::{Json, extract::State, http::StatusCode};
+use axum::{Json, Router, extract::{Path as RoutePath, State}, http::StatusCode, routing::{get, post}};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt, chown};
 use robotd_params::gamepad_idle::Settings as GamepadIdle;
 
 use super::{MAX_ANGULAR, MAX_LINEAR, proto};
@@ -440,6 +441,15 @@ pub(super) struct ColorStore {
 }
 
 impl ColorStore {
+    fn replace(&mut self, value: BTreeMap<String, ColorPreset>) -> Result<(), String> {
+        if value.iter().any(|(name, preset)| name.trim().is_empty() || !preset.valid()) {
+            return Err("颜色名称或颜色参数无效".into());
+        }
+        write_json(&self.path, &value)
+            .map_err(|error| format!("保存颜色 {} 失败：{error}", self.path.display()))?;
+        self.value = value;
+        Ok(())
+    }
     pub(super) fn load(config: &Path) -> Result<Self, String> {
         let path = config.with_extension("color-presets.json");
         let value = match fs::read_to_string(&path) {
@@ -725,6 +735,136 @@ pub(super) async fn set_gamepad_idle(
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
     Ok(Json(settings))
+}
+
+fn import_listener(path: &Path, group: u32) -> std::io::Result<tokio::net::UnixListener> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_socket() => fs::remove_file(path)?,
+        Ok(_) => return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "settings socket path is occupied")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let listener = tokio::net::UnixListener::bind(path)?;
+    chown(path, None, Some(group))?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o660))?;
+    Ok(listener)
+}
+
+pub(super) async fn serve_imports(path: PathBuf, robot_socket: PathBuf, state: super::AppState) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    let group = loop {
+        match fs::metadata(&robot_socket) {
+            Ok(metadata) => break metadata.gid(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+            Err(error) => {
+                tracing::warn!(%error, path = %robot_socket.display(), "device settings imports are unavailable");
+                return;
+            }
+        }
+    };
+    let listener = match import_listener(&path, group) {
+        Ok(listener) => listener,
+        Err(error) => {
+            tracing::warn!(%error, path = %path.display(), "device settings imports are unavailable");
+            return;
+        }
+    };
+    let app = Router::new()
+        .route("/snapshot", get(export_device_settings))
+        .route("/{kind}", post(import_device_settings)).with_state(state);
+    if let Err(error) = axum::serve(listener, app).await {
+        tracing::warn!(%error, "local device settings server stopped");
+    }
+}
+
+async fn export_device_settings(
+    State(state): State<super::AppState>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let controls = state.settings.lock().await.value.clone().unwrap_or_default();
+    let head = state.head_settings.lock().await.value.clone();
+    let coordinated = state.coordinated_settings.lock().await.value.clone();
+    let phases = state.tracking_phases.lock().await.value.clone();
+    let person = state.person_coordinated_settings.lock().await.value.clone();
+    let person_phases = state.person_tracking_phases.lock().await.value.clone();
+    let pickup = state.pickup_after_settings.lock().await.value.clone();
+    let pickup_phases = state.pickup_after_phases.lock().await.value.clone();
+    let colors = state.color_presets.lock().await.value.clone();
+    let mouth = state.mouth_settings.lock().await.value.clone();
+    let idle = get_gamepad_idle(State(state)).await?.0;
+    Ok(Json(serde_json::json!({
+        "controls": controls, "head-tracking": head,
+        "coordinated-tracking": coordinated, "tracking-phases": phases,
+        "person-follow": person, "person-phases": person_phases,
+        "pickup-after": pickup, "pickup-after-phases": pickup_phases,
+        "gamepad-idle": idle, "color-presets": colors,
+        "mouth-sound-choice": {"sound": mouth},
+    })))
+}
+
+async fn import_device_settings(
+    State(state): State<super::AppState>,
+    RoutePath(kind): RoutePath<String>,
+    Json(payload): Json<serde_json::Value>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    use super::{commands, ServerMessage};
+    fn decode<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> Result<T, (StatusCode, String)> {
+        serde_json::from_value(value).map_err(|error| (StatusCode::BAD_REQUEST, error.to_string()))
+    }
+    let result = match kind.as_str() {
+        "controls" => {
+            let mut value: Settings = decode(payload)?;
+            if (MAX_LINEAR..=0.4).contains(&value.linear_speed) {
+                value.linear_speed = MAX_LINEAR;
+            }
+            commands::dispatch_save_settings(0, value, None, &state).await
+        }
+        "head-tracking" => commands::dispatch_save_head_settings(0, decode(payload)?, &state).await,
+        "coordinated-tracking" | "person-follow" | "pickup-after" => {
+            let scope = match kind.as_str() {
+                "person-follow" => TrackingScope::Person,
+                "pickup-after" => TrackingScope::PickupAfter,
+                _ => TrackingScope::Target,
+            };
+            commands::dispatch_save_coordinated_settings(0, scope, decode(payload)?, &state).await
+        }
+        "tracking-phases" | "person-phases" | "pickup-after-phases" => {
+            let scope = match kind.as_str() {
+                "person-phases" => TrackingScope::Person,
+                "pickup-after-phases" => TrackingScope::PickupAfter,
+                _ => TrackingScope::Target,
+            };
+            commands::dispatch_save_tracking_phases(0, scope, decode(payload)?, &state).await
+        }
+        "gamepad-idle" => {
+            let Json(_) = set_gamepad_idle(State(state), Json(decode(payload)?)).await
+                .map_err(|status| (status, "Could not save gamepad idle settings".into()))?;
+            return Ok(StatusCode::NO_CONTENT);
+        }
+        "color-presets" => {
+            let values: BTreeMap<String, ColorPreset> = decode(payload)?;
+            let mut guard = state.color_presets.lock().await;
+            let mut candidate = guard.clone();
+            let saved = tokio::task::spawn_blocking(move || candidate.replace(values).map(|()| candidate))
+                .await.map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+                .map_err(|error| (StatusCode::BAD_REQUEST, error))?;
+            *guard = saved;
+            return Ok(StatusCode::NO_CONTENT);
+        }
+        "mouth-sound-choice" => {
+            let value: MouthSettings = decode(payload)?;
+            commands::dispatch_save_mouth_sound(0, value.sound, &state).await
+        }
+        _ => return Err((StatusCode::NOT_FOUND, "Unknown device settings type".into())),
+    };
+    match result {
+        ServerMessage::SettingsResult { accepted: true, .. } => Ok(StatusCode::NO_CONTENT),
+        ServerMessage::SettingsResult { reason, .. } => Err((
+            StatusCode::BAD_REQUEST, reason.unwrap_or_else(|| "Could not save settings".into()),
+        )),
+        _ => Err((StatusCode::INTERNAL_SERVER_ERROR, "Unexpected settings response".into())),
+    }
 }
 
 /// Lock, write, sync and replace each independent settings file.

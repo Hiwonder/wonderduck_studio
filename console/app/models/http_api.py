@@ -52,18 +52,27 @@ class ModelAPI:
         try:
             if path == "/api/models/stage":
                 return self.manager.stage(slots[0], body, length, name, request.headers.get("X-Model-SHA256"))
+            if path == "/api/models/import":
+                return self.apply(slots[0], body, length, name,
+                                  expected_sha256=request.headers.get("X-Model-SHA256"),
+                                  model_version=request.headers.get("X-Model-Version") or None,
+                                  allow_new_custom=True, allow_version_downgrade=True)
             return self.apply(slots[0], body, length, name)
         finally:
             request.connection.settimeout(previous_timeout)
 
-    def apply(self, slot, source, size, name, verify_source=None):
+    def apply(self, slot, source, size, name, verify_source=None, *, expected_sha256=None,
+              model_version=None, allow_new_custom=False, allow_version_downgrade=False):
         with self.manual_operation() as (before_apply, policy_restarted):
             def verify():
                 if verify_source is not None:
                     verify_source()
                 before_apply()
 
-            result = self.manager.apply(slot, source, size, name, before_apply=verify)
+            result = self.manager.apply(slot, source, size, name, before_apply=verify,
+                                        expected_sha256=expected_sha256, model_version=model_version,
+                                        allow_new_custom=allow_new_custom,
+                                        allow_version_downgrade=allow_version_downgrade)
         return {**result, "policy_restarted": policy_restarted}
 
     def apply_device(self, command):
@@ -109,7 +118,7 @@ GET_ROUTES = {
     "/api/models/pending": ModelAPI.pending,
     "/api/models/online": ModelAPI.online_status,
 }
-UPLOAD_ROUTES = ("/api/models/apply", "/api/models/stage")
+UPLOAD_ROUTES = ("/api/models/apply", "/api/models/stage", "/api/models/import")
 POST_ROUTES = {
     "/api/models/apply-device": ModelAPI.apply_device,
     "/api/models/stage-device": ModelAPI.stage_device,

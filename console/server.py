@@ -17,7 +17,7 @@ import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import quote, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 from app.actions.action_documents import ActionDocuments
 from app.actions.target_export import list_targets, load_targets, save_targets
@@ -32,7 +32,7 @@ from app.robot.studio import ActionCancelled, WORKSPACES
 from app.sensors.camera import Camera
 from app.sensors.qmi_imu import AuxiliaryImu
 from app.sensors.tof import TofReader
-from app.system import network, resources, service_control, software_update
+from app.system import device_data, network, resources, service_control, software_update
 from app.system.runtime_config import (
     AudioToggleStore, DEFAULT_NETWORK_ANNOUNCEMENT_PATH, ModelPaletteStore,
     StudioLanguageStore, robot_root, software_version,
@@ -167,10 +167,75 @@ class Handler(BaseHTTPRequestHandler):
     def model_api(self):
         return model_http.ModelAPI(self.server, self.headers.get("X-Studio-Workspace"))
 
+    def require_device_data(self, workspace):
+        if (not getattr(self.server, "studio", False) or self.controller.demo
+                or getattr(self.controller, "readonly", False)):
+            raise PermissionError("当前服务不提供设备文件更新")
+        if self.headers.get("X-Studio-Workspace") != workspace:
+            raise PermissionError("设备文件更新工作区未就绪")
+        with self.controller.lock:
+            entry = self.controller.client_workspaces.get(self.client, (None,))
+            if entry[0] != workspace:
+                raise PermissionError("设备文件更新工作区未就绪")
+            if workspace == "calibration":
+                return self.controller._require(self.client, {"calibration"}).calibration
+
+    def apply_device_data(self, length, body):
+        if self.headers.get("Content-Type") != "application/octet-stream":
+            raise ValueError("设备文件格式无效")
+        query = urlsplit(self.path).query
+        kinds = parse_qs(query).get("kind", [])
+        if len(kinds) != 1:
+            raise ValueError("设备文件类型无效")
+        kind = kinds[0]
+        body_imu = kind in ("body-imu-accel", "body-imu-gyro")
+        workspace = "calibration" if body_imu else "system"
+        self.require_device_data(workspace)
+        content = device_data.read_upload(kind, length, body)
+        with device_data.installation_guard(self.server.robot_root):
+            if not body_imu:
+                return device_data.apply(self.server, kind, query, content)
+            auxiliary = self.server.auxiliary_imu
+
+            def validate():
+                if auxiliary and auxiliary.calibration_snapshot()["active"]:
+                    raise ValueError("头部 IMU 正在标定")
+
+            command = dict(action="calibration_import", sensor=kind.rsplit("-", 1)[-1],
+                           report=device_data.read_json(content))
+            return self.controller.submit(command, self.client, workspace=workspace, validate=validate)
+
     def do_GET(self):
         path = urlsplit(self.path).path
         if path == "/api/language" and self.server.studio:
             self.send_json(self.server.studio_language.snapshot())
+            return
+        if path == "/api/device-data/export":
+            try:
+                self.require_session()
+                if (not getattr(self.server, "studio", False) or self.controller.demo
+                        or getattr(self.controller, "readonly", False)
+                        or self.headers.get("X-Studio-Workspace") != "system"):
+                    raise PermissionError("当前服务不提供设备文件导出")
+                with device_data.installation_guard(self.server.robot_root):
+                    self.send_json(device_data.snapshot(self.server))
+            except InvalidSession as error:
+                self.send_json(dict(error=str(error), code="invalid_session"), 403)
+            except PermissionError as error:
+                self.send_json(dict(error=str(error)), 403)
+            except (RuntimeError, OSError, ValueError, KeyError, TypeError) as error:
+                self.send_json(dict(error=str(error)), 503)
+            return
+        if path == "/api/device-data/body-imu":
+            try:
+                self.require_session()
+                calibration = self.require_device_data("calibration")
+                state = calibration.snapshot()
+                self.send_json({key: state[key] for key in ("active", "result", "error", "message") if key in state})
+            except InvalidSession as error:
+                self.send_json(dict(error=str(error), code="invalid_session"), 403)
+            except PermissionError as error:
+                self.send_json(dict(error=str(error)), 403)
             return
         if path == "/api/software-update":
             if not getattr(self.server, "studio", False) or self.controller.demo:
@@ -212,6 +277,7 @@ class Handler(BaseHTTPRequestHandler):
                                 action_position_limits=action_position_limits,
                                 demo=self.controller.demo, hz=self.controller.hz,
                                 imu_source=self.controller.imu_source, readonly=readonly, device_versions=versions,
+                                supports_studio_language=getattr(self.server, "studio", False),
                                 studio=getattr(self.server, "studio", False),
                                 studio_language=self.server.studio_language.snapshot()
                                     if getattr(self.server, "studio", False) else None,
@@ -221,6 +287,10 @@ class Handler(BaseHTTPRequestHandler):
                                     and software_update.available(self.server.robot_root)),
                                 software_rollback_backup=software_update.rollback_backup(self.server.robot_root)
                                     if getattr(self.server, "studio", False) and not self.controller.demo else None,
+
+                                supports_offline_software_update=(getattr(self.server, "studio", False) and not self.controller.demo
+                                    and software_update.available(self.server.robot_root)
+                                    and (self.server.robot_root / "scripts/offline_release.py").is_file()),
                                 supports_service_restart=(getattr(self.server, "studio", False)
                                     and not self.controller.demo),
                                 supports_shutdown=(getattr(self.server, "studio", False)
@@ -229,6 +299,10 @@ class Handler(BaseHTTPRequestHandler):
                                 supports_online_model_rest=getattr(self.server, "online_model_updater", None) is not None,
                                 supports_model_update_resume=getattr(self.server, "online_model_updater", None) is not None,
                                 supports_model_version_gate=getattr(self.server, "online_model_updater", None) is not None,
+                                supports_device_data=(getattr(self.server, "studio", False) and not self.controller.demo
+                                                      and not native_readonly),
+                                supports_device_data_export=(getattr(self.server, "studio", False) and not self.controller.demo
+                                                             and not native_readonly),
                                 supports_locked_release=not native_readonly,
                                 supports_home_targets=not readonly, supports_direct_slider=not readonly,
                                 supports_direct_action_frame=not readonly))
@@ -393,8 +467,33 @@ class Handler(BaseHTTPRequestHandler):
                 body = RequestBody(self.rfile, length)
             self.require_session()
             path = urlsplit(self.path).path
+            if path in ("/api/software-update", "/api/software-update/package"):
+                if (not getattr(self.server, "studio", False) or self.controller.demo
+                        or not software_update.available(self.server.robot_root)):
+                    raise PermissionError("当前服务不提供软件更新")
+                with self.controller.lock:
+                    if (self.headers.get("X-Studio-Workspace") != "system"
+                            or self.controller.client_workspaces.get(self.client, (None,))[0] != "system"):
+                        raise PermissionError("请先打开系统设置")
+            if path == "/api/software-update/package":
+                if self.headers.get("Content-Type") != "application/octet-stream":
+                    raise ValueError("离线更新包格式无效")
+                kind = parse_qs(urlsplit(self.path).query).get("kind", [""])[0]
+                self.connection.settimeout(60)
+                try:
+                    result = software_update.upload_package(self.server.robot_root, self.client, kind, length, body)
+                finally:
+                    self.connection.settimeout(10)
+                self.send_json(result)
+                return
+            if path == "/api/device-data":
+                self.send_json(self.apply_device_data(length, body))
+                return
             if path in model_http.UPLOAD_ROUTES:
-                self.send_json(self.model_api().upload(self, path, body, length))
+                api = self.model_api()
+                root = getattr(self.server, "robot_root", None) or api.manager.root
+                with device_data.installation_guard(root):
+                    self.send_json(api.upload(self, path, body, length))
                 return
             maximum = 16 * 1024 * 1024 if path in ("/api/action-document", "/api/action-playback") else 65536
             if not 0 < length <= maximum:
@@ -404,7 +503,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("请求必须为对象")
             if path == "/api/language" and self.server.studio:
                 self.send_json(self.server.studio_language.save(
-                    command.get("language"), if_unset=command.get("if_unset", False)))
+                    command.get("language"), make_default=command.get("make_default", False),
+                    if_unset=command.get("if_unset", False)))
                 return
             if path == "/api/model-palette":
                 self.send_json(self.server.model_palette.save(command.get("palette")))
@@ -441,16 +541,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(service_control.restart_robotd(self.controller.path))
                 return
             if path == "/api/software-update":
-                if (not getattr(self.server, "studio", False) or self.controller.demo
-                        or not software_update.available(self.server.robot_root)):
-                    raise PermissionError("当前服务不提供软件更新")
-                if self.headers.get("X-Studio-Workspace") != "system":
-                    raise PermissionError("请先打开系统设置")
-                with self.controller.lock:
-                    if self.controller.client_workspaces.get(self.client, (None,))[0] != "system":
-                        raise PermissionError("请先打开系统设置")
                 self.send_json(software_update.handle(self.server.robot_root, self.controller.path, command,
-                                                      self.server.server_address[1]))
+                                                      self.server.server_address[1], self.client))
                 return
             if path == "/api/control-actions":
                 if not getattr(self.server, "studio", False) or not hasattr(self.controller, "start_library_action"):
@@ -592,6 +684,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/action-playback":
             result = self.controller.action_task(command, self.client, **scope)
         elif path == "/api/command":
+            if command.get("action") == "calibration_import":
+                raise PermissionError("请使用设备文件更新接口")
             auxiliary = getattr(self.server, "auxiliary_imu", None)
             def validate_calibration():
                 if auxiliary.calibration_snapshot()["active"]:

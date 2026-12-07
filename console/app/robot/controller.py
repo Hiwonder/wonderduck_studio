@@ -23,7 +23,8 @@ READ_ACTIONS = {"registers", "read_raw", "scan_servo", "set_imu_source", "home_t
 WRITE_ACTIONS = {"torque", "move", "move_direct", "write_register", "offset_direct", "release_all", "center_all",
                  "home_all", "run_targets", "save_parameters", "servo_debug"}
 REALTIME_WRITE_ACTIONS = {"move_direct", "offset_direct"}
-CALIBRATION_ACTIONS = {"calibration_start", "calibration_restore", "calibration_next", "calibration_cancel"}
+CALIBRATION_START_ACTIONS = {"calibration_start", "calibration_restore", "calibration_import"}
+CALIBRATION_ACTIONS = CALIBRATION_START_ACTIONS | {"calibration_next", "calibration_cancel"}
 SERVO_DEBUG_TIMEOUT = 25
 POSITION_WRITE_IDLE_SECONDS = .18
 POSITION_SAMPLE_INTERVAL_MAX = 2.0
@@ -433,7 +434,7 @@ class Controller:
         with self.emergency_lock:
             if self.closing.is_set():
                 raise RuntimeError("维护控制器已关闭")
-            calibration_start = action in ("calibration_start", "calibration_restore")
+            calibration_start = action in CALIBRATION_START_ACTIONS
             if calibration_start and self.calibration_busy():
                 raise RuntimeError("标定正在进行")
             self.commands.put_nowait((dict(command, _control_generation=generation), client, time.monotonic() + 3, future))
@@ -673,7 +674,7 @@ class Controller:
         return state
 
     def execute_calibration(self, command, client):
-        if command["action"] not in ("calibration_start", "calibration_restore"):
+        if command["action"] not in CALIBRATION_START_ACTIONS:
             return self.calibration.control(command["action"], client)
         if self.imu_source == "i2c":
             raise PermissionError("当前为 I2C IMU 模式，不能向 MCU 发送校准命令")
@@ -744,7 +745,7 @@ class Controller:
                     if (command["action"] in (WRITE_ACTIONS | {'scan_servo'}) - {"release_all", "servo_debug"}
                             or command["action"] == "servo_debug" and command["enabled"]) and not self.armed(client):
                         raise PermissionError("写操作已锁定，未执行")
-                    if (command["action"] in (WRITE_ACTIONS | {'scan_servo', 'calibration_start', 'calibration_restore'}) - {"release_all", "servo_debug"}
+                    if (command["action"] in (WRITE_ACTIONS | CALIBRATION_START_ACTIONS | {"scan_servo"}) - {"release_all", "servo_debug"}
                             or command["action"] == "servo_debug" and command["enabled"]):
                         with self.lock:
                             if command.get("_control_generation") != self.control_generation:

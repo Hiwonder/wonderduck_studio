@@ -11,6 +11,7 @@ import select
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -62,13 +63,16 @@ class Calibration:
         if not self.script.is_file():
             raise ValueError("找不到现有 IMU 标定脚本")
         argv = [sys.executable, "-u", str(self.script), "--port", self.port, "--sensor", sensor]
-        restoring = command.get("action") == "calibration_restore"
+        restoring = command.get("action") in ("calibration_restore", "calibration_import")
+        imported = command.get("report") if command.get("action") == "calibration_import" else None
+        if command.get("action") == "calibration_import" and not isinstance(imported, dict):
+            raise ValueError("标定文件必须为 JSON 对象")
         if restoring:
             name = {"accel": "imu-accel.json", "gyro": "imu-gyro-fixed.json"}[sensor]
             default = CALIBRATION_DEFAULTS / name
-            if not default.is_file():
+            if imported is None and not default.is_file():
                 raise ValueError(f"躯体 IMU {'加速度' if sensor == 'accel' else '陀螺仪'}默认标定文件未设置")
-            report = json.loads(default.read_text(encoding="utf-8"))
+            report = imported if imported is not None else json.loads(default.read_text(encoding="utf-8"))
             if sensor == "accel":
                 validate_accel_report(report, self.port, require_installed=True)
             else:
@@ -78,7 +82,8 @@ class Calibration:
                 module = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(module)
                 module.validate_report(report, self.port)
-            argv += ["--install-existing", str(default), "--no-backup"]
+            if imported is None:
+                argv += ["--install-existing", str(default), "--no-backup"]
         resume = command.get("resume", "")
         face = command.get("face", "")
         if not isinstance(resume, str) or face not in ("", *FACES):
@@ -98,12 +103,19 @@ class Calibration:
         output = self.directory / f"imu-{sensor}-{stamp}.json"
         log = output.with_suffix(".log")
         argv += ["--output", str(output)]
-        return argv, output, log, client, sensor, restoring
+        return argv, output, log, client, sensor, restoring, imported
 
     def start(self, prepared):
-        argv, output, log, client, sensor, restoring = prepared
+        argv, output, log, client, sensor, restoring, imported = prepared
         master, slave = pty.openpty()
+        source = None
         try:
+            if imported is not None:
+                source = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.directory,
+                                                     prefix=".imu-import-", suffix=".json")
+                json.dump(imported, source, allow_nan=False)
+                source.flush()
+                argv += ["--install-existing", source.name]
             environment = dict(os.environ, CONSOLE_IMU_SAMPLES="1")
             if self.maintenance:
                 environment["CONSOLE_MAINTENANCE"] = "1"
@@ -111,18 +123,21 @@ class Calibration:
                                        stderr=subprocess.STDOUT, close_fds=True, env=environment)
         except BaseException:
             os.close(master)
+            if source is not None:
+                source.close()
             raise
         finally:
             os.close(slave)
         self.master, self.process, self.owner = master, process, client
+        operation = "import" if imported is not None else "restore" if restoring else "calibrate"
         with self.lock:
             self.sample_at = None
             self.state = dict(active=True, waiting=False, sensor=sensor,
-                              operation="restore" if restoring else "calibrate", message="启动中",
+                              operation=operation, message="启动中",
                               report=str(output), log=str(log), report_exists=False, result="running", log_tail="")
         if restoring and sensor == "accel":
             os.write(master, b"\n")
-        self.worker = threading.Thread(target=self._read, args=(output, log),
+        self.worker = threading.Thread(target=self._read, args=(output, log, source),
                                        name="imu-calibration", daemon=True)
         self.worker.start()
 
@@ -155,7 +170,7 @@ class Calibration:
             if event.get(name) not in (None, *FACES):
                 raise ValueError("校准进程返回了无效的采集面")
         with self.lock:
-            if self.state.get("operation") == "restore" and event.get("waiting"):
+            if self.state.get("operation") in ("restore", "import") and event.get("waiting"):
                 return
             self.state.update(event)
 
@@ -182,7 +197,7 @@ class Calibration:
         destination.write(text)
         destination.flush()
 
-    def _read(self, output, log):
+    def _read(self, output, log, source):
         decoder = codecs.getincrementaldecoder("utf-8")("replace")
         pending = ""
         try:
@@ -210,10 +225,15 @@ class Calibration:
                 incomplete = False
             with self.lock:
                 result = "cancelled" if code == 130 or self.state.get("cancel_requested") else "failed" if code else "incomplete" if incomplete else "passed"
-                restoring = self.state.get("operation") == "restore"
-                message = {"cancelled": "已取消", "failed": "恢复默认失败" if restoring else "标定未通过",
+                operation = self.state.get("operation")
+                failure, success = {
+                    "restore": ("恢复默认失败", "已恢复默认并生效"),
+                    "import": ("标定文件应用失败", "标定文件已应用"),
+                    "calibrate": ("标定未通过", "标定完成并保存"),
+                }[operation]
+                message = {"cancelled": "已取消", "failed": failure,
                            "incomplete": "已保存，仍有待采面",
-                           "passed": "已恢复默认并生效" if restoring else "标定完成并保存"}[result]
+                           "passed": success}[result]
                 self.state.update(details, active=False, waiting=False, result=result, message=message,
                                   current_face=None, report_exists=output.exists())
                 if result != "failed":
@@ -225,6 +245,8 @@ class Calibration:
             with self.lock:
                 self.state.update(active=False, waiting=False, result="failed", message=str(error), error=str(error))
         finally:
+            if source is not None:
+                source.close()
             os.close(self.master)
             self.process.stdout.close()
 

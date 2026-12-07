@@ -92,6 +92,22 @@ class PendingModelTests(unittest.TestCase):
         self.assertIsNone(result["model"]["model_version"])
         self.assertEqual(self.manager.model_versions(list(self.models.values())), {})
 
+    def test_package_import_verifies_hash_and_preserves_selected_model_version(self):
+        self.manager.record_model_version("walk", self.models["walk"]["sha256"], "2.0.0")
+        content = b"explicitly selected package model"
+        url = self.base + "/api/models/import?" + urlencode({"slot": "walk", "name": "walk.onnx"})
+        headers = {"X-Console-Token": "test", "X-Console-Client": "test", "X-Studio-Workspace": "models",
+                   "Content-Type": "application/octet-stream", "X-Model-Version": "1.0.0",
+                   "X-Model-SHA256": self.digest(b"wrong")}
+        with self.assertRaises(HTTPError):
+            urlopen(Request(url, data=content, headers=headers), timeout=5)
+        self.assertEqual(self.models["walk"]["sha256"], self.digest(b"walk"))
+        headers["X-Model-SHA256"] = self.digest(content)
+        with urlopen(Request(url, data=content, headers=headers), timeout=5) as response:
+            result = json.load(response)
+        self.assertEqual(result["model"]["sha256"], self.digest(content))
+        self.assertEqual(result["model"]["model_version"], "1.0.0")
+
     def test_restore_clears_version_even_when_default_has_same_sha(self):
         sha = self.models["walk"]["sha256"]
         self.manager.defaults.mkdir()

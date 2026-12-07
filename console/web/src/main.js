@@ -24,8 +24,10 @@ import { createNetworkControls } from './network.js';
 import { createModelControls } from './models.js';
 import { createWorkspaceVisuals } from './workspace-visuals.js';
 import { createReleaseConfirmation } from './release-confirm.js';
+import { createSoftwareUpdateProgress } from './software-update-progress.js';
+import { createOfflineUpdate } from './offline-update.js';
 import { createWorkspaceController, isControlWorkspace } from './workspace-controller.js';
-import { getLanguage, getStoredLanguage, onLanguageChange, setLanguage, setLocalizedText } from '../../../webpadd/web/language.js';
+import { browserLanguage, getLanguage, onLanguageChange, setLanguage, setLocalizedText } from '../../../webpadd/web/language.js';
 import { version as appVersion } from '../package.json';
 
 const $ = (id) => document.getElementById(id);
@@ -189,7 +191,6 @@ function applySessionInfo(updated) {
   }
   info = updated;
   token = updated.token;
-  if (!languageSaving && updated.studio_language?.configured) applyStudioLanguage(updated.studio_language);
 }
 
 function refreshSession() {
@@ -354,33 +355,29 @@ onLanguageChange(language => {
   updateLanguageToggle(language);
   notifyFrames('studio-language', { language });
 });
-let languageSaving = false, languageRevision = 0;
-
-function applyStudioLanguage(preference) {
-  if (!['zh', 'en'].includes(preference?.language)) return;
-  info.studio_language = preference;
-  if (getLanguage() !== preference.language) setLanguage(preference.language);
-}
-
-async function saveStudioLanguage(language, ifUnset = false) {
-  languageSaving = true;
-  languageRevision++;
-  const button = $('language-toggle');
-  button.disabled = true;
+async function saveStudioLanguage(language, makeDefault = false) {
   try {
-    applyStudioLanguage(await request('language', { language, if_unset: ifUnset }));
+    info.studio_language = await request('language', { language, make_default: makeDefault });
   } catch (error) {
     toast(`语言设置保存失败：${error.message}`, true);
-  } finally {
-    languageSaving = false;
-    button.disabled = false;
   }
 }
 
-$('language-toggle').addEventListener('click', () => {
+const languageToggle = $('language-toggle');
+languageToggle.disabled = true;
+languageToggle.addEventListener('click', async () => {
+  const button = $('language-toggle');
+  button.disabled = true;
   const language = getLanguage() === 'en' ? 'zh' : 'en';
-  if (info?.studio_language) saveStudioLanguage(language);
-  else setLanguage(language);
+  setLanguage(language, { persist: false });
+  try {
+    if (info?.studio_language) {
+      const makeDefault = await confirmAction('设置默认语言', '是否将当前语言设为默认语言？取消后，本次切换仍生效。');
+      await saveStudioLanguage(language, makeDefault);
+    }
+  } finally {
+    button.disabled = false;
+  }
 });
 updateLanguageToggle(getLanguage());
 
@@ -441,80 +438,108 @@ async function audioToggleSetting(event, setting) {
 }
 
 let softwareUpdateBusy = false;
-const updateStages = {
-  prepare: '正在验证发布签名与设备版本',
-  download: '正在下载运行包',
-  verify: '正在校验运行包',
-  checkpoint: '正在保存更新前的软件',
-  fetch: '正在获取发布源码',
-  rest: '正在等待机器人休息并锁定控制',
-  install: '正在安装软件',
-  restore: '正在恢复备份的软件',
-  restart: '正在重启并检查服务',
-  rollback: '正在恢复更新前的软件',
-  done: '软件更新完成',
-};
-const updateDialog = $('software-update-progress');
-updateDialog.addEventListener('cancel', event => {
-  if ($('software-update-close').disabled) event.preventDefault();
-});
+const updateProgress = createSoftwareUpdateProgress($);
+const chooseOfflinePackages = createOfflineUpdate($, request, requestHeaders, getLanguage);
+const updateSessionKey = 'studio-software-update';
 
-function showUpdateStatus(job, restoring) {
-  $('software-update-transfer').hidden = job.phase !== 'download';
-  if (job.phase === 'download') showUpdateDownload(job);
-  const stage = $('software-update-stage');
-  const error = $('software-update-error');
-  error.hidden = job.phase !== 'failed';
-  if (job.phase === 'failed') {
-    stage.textContent = restoring
-      ? (job.rollback === 'done' || job.rollback === 'unneeded' ? '版本回退失败，设备仍运行回退前的软件' : '版本回退失败')
-      : job.rollback === 'done' ? '更新失败，已恢复更新前的软件'
-      : job.rollback === 'failed' ? '更新失败，自动恢复未完成'
-      : job.rollback === 'unneeded' ? '更新失败，设备仍运行原版本' : '无法确认更新结果';
-    error.textContent = [job.error, job.rollback_error].filter(Boolean).join(' / ');
-  } else {
-    stage.textContent = restoring && job.phase === 'done' ? '版本回退完成'
-      : job.phase === 'download' && job.retry_attempt > 1 ? '正在重试下载'
-      : updateStages[job.phase] || (restoring ? '正在准备版本回退' : '正在准备软件更新');
+function saveUpdateSession(job) {
+  try {
+    if (job) sessionStorage.setItem(updateSessionKey, JSON.stringify(job));
+    else sessionStorage.removeItem(updateSessionKey);
+  } catch { /* The current tab can still follow the update. */ }
+}
+
+async function followSoftwareUpdate(job) {
+  const timeout = 15 * 60 * 1000;
+  let deadline = performance.now() + timeout;
+  let inactive = 0, lastDownloadProgress, lastDownloadAttempt;
+  while (performance.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    let status;
+    try {
+      status = await request('software-update', undefined, 7000);
+    } catch (error) {
+      if (job.mode === 'restore' && error.status === 404) {
+        location.reload();
+        return null;
+      }
+      updateProgress.setConnected(false);
+      continue;
+    }
+    updateProgress.setConnected(true);
+    const current = status.job?.job_id === job.jobId ? status.job : null;
+    if (current) {
+      if (current.phase === 'download') {
+        const progress = current.received_bytes ?? current.bytes_received ?? current.progress;
+        const attempt = current.retry_attempt ?? lastDownloadAttempt;
+        if ((Number.isFinite(progress) && progress !== lastDownloadProgress) || attempt !== lastDownloadAttempt) {
+          deadline = performance.now() + timeout;
+          lastDownloadProgress = progress;
+          lastDownloadAttempt = attempt;
+        }
+      }
+      updateProgress.show(current, status.observed_monotonic);
+      if ((current.phase === 'failed' && !status.active)
+          || (current.phase === 'done' && (job.mode === 'restore' || status.current === job.version))) return current;
+    }
+    inactive = status.active ? 0 : inactive + 1;
+    if (inactive >= 3) return {
+      phase: 'failed',
+      error: status.recovery_required ? '上次软件更新尚未恢复，请启动机器人服务以完成恢复' : '更新未完成，请检查设备日志',
+      rollback: status.recovery_required ? 'failed' : 'unneeded',
+    };
+  }
+  throw new Error('等待更新完成超时，请检查设备');
+}
+
+async function resumeSoftwareUpdate() {
+  let job;
+  try { job = JSON.parse(sessionStorage.getItem(updateSessionKey)); } catch { return; }
+  if (!job?.jobId || softwareUpdateBusy) return;
+  softwareUpdateBusy = true;
+  notifyFrames('studio-software-update-busy', { busy: true });
+  try {
+    updateProgress.start(job.startedAt, job.mode === 'offline', job.mode === 'restore');
+    await monitorUpdate(job);
+  } finally {
+    updateProgress.finish();
+    softwareUpdateBusy = false;
+    notifyFrames('studio-software-update-busy', { busy: false });
   }
 }
 
-function showUpdateDownload(job) {
-  const progress = $('software-update-download');
-  if (Number.isFinite(job.progress)) progress.value = Math.min(100, Math.max(0, job.progress));
-  else progress.removeAttribute('value');
-  $('software-update-percent').textContent = progress.hasAttribute('value') ? `${Math.floor(progress.value)}%` : '';
-
-  const mib = 1024 * 1024;
-  const { received_bytes: received, total_bytes: total, bytes_per_second: speed, remaining_seconds: eta } = job;
-  const hasSize = Number.isFinite(received) && Number.isFinite(total) && received >= 0 && total > 0;
-  const size = $('software-update-size');
-  size.hidden = !hasSize;
-  if (hasSize) size.textContent = `${(received / mib).toFixed(1)} / ${(total / mib).toFixed(1)} MiB`;
-
-  const source = job.source === 'gitee' ? 'Gitee' : job.source === 'github' ? 'GitHub' : '';
-  $('software-update-transfer-details').hidden = !source && !hasSize;
-  $('software-update-source-detail').hidden = !source;
-  $('software-update-source').textContent = source;
-  $('software-update-speed-detail').hidden = !hasSize;
-  $('software-update-eta-detail').hidden = !hasSize;
-
-  const rate = $('software-update-speed');
-  rate.textContent = '—';
-  if (Number.isFinite(speed) && speed >= 0) {
-    if (speed >= mib) rate.textContent = `${(speed / mib).toFixed(1)} MiB/s`;
-    else if (speed >= 1024) rate.textContent = `${(speed / 1024).toFixed(1)} KiB/s`;
-    else rate.textContent = `${Math.round(speed)} B/s`;
+async function monitorUpdate(job) {
+  saveUpdateSession(job);
+  try {
+    const result = await followSoftwareUpdate(job);
+    if (!result) return;
+    saveUpdateSession(null);
+    if (result.phase === 'failed') updateProgress.show({ offline: job.mode === 'offline', ...result });
+    if (result.phase === 'failed' && ['done', 'unneeded'].includes(result.rollback)) {
+      const retry = job.mode === 'offline' ? openOfflineSoftwareUpdate
+        : job.mode === 'restore' ? () => checkSoftwareUpdate(job.backupId) : checkSoftwareUpdate;
+      updateProgress.allowContinue(retry);
+    }
+  } catch (error) {
+    updateProgress.show({ phase: 'failed', offline: job.mode === 'offline', error: error.message });
+    updateProgress.allowContinue(resumeSoftwareUpdate);
   }
+}
 
-  const remaining = $('software-update-eta');
-  remaining.textContent = '—';
-  if (Number.isFinite(eta) && eta >= 0) {
-    const seconds = Math.ceil(eta);
-    const minutes = Math.floor(seconds / 60) % 60;
-    const hours = Math.floor(seconds / 3600);
-    const secondsText = String(seconds % 60).padStart(2, '0');
-    remaining.textContent = hours ? `${hours}:${String(minutes).padStart(2, '0')}:${secondsText}` : `${minutes}:${secondsText}`;
+async function openOfflineSoftwareUpdate() {
+  if (workspaces.current !== 'system' || workspaces.busy || softwareUpdateBusy || !info?.supports_offline_software_update) return;
+  softwareUpdateBusy = true;
+  notifyFrames('studio-software-update-busy', { busy: true });
+  try {
+    const job = await chooseOfflinePackages();
+    if (job) {
+      updateProgress.start(job.startedAt, true);
+      await monitorUpdate(job);
+    }
+  } finally {
+    updateProgress.finish();
+    softwareUpdateBusy = false;
+    notifyFrames('studio-software-update-busy', { busy: false });
   }
 }
 
@@ -550,9 +575,9 @@ async function checkSoftwareUpdate(backupId = null) {
       if (backup?.id !== backupId) throw new Error('版本回退备份已变化，请重新确认');
       operation = { action: 'rollback', language, backup_id: backupId };
     } else {
-      toast('正在检查软件更新', false, { routine: true });
+      toast('正在检查网络和软件更新', false, { routine: true });
       const { current, version: candidate, sha256, release_notes: releaseNotes } =
-        await request('software-update', { action: 'check', language }, 50000);
+        await request('software-update', { action: 'check', language }, 80000);
       if (!candidate) {
         toast('当前已是最新版本');
         return;
@@ -568,55 +593,16 @@ async function checkSoftwareUpdate(backupId = null) {
       operation = { action: 'install', language, version, sha256 };
     }
     if (workspaces.current !== 'system' || workspaces.busy) return;
-    $('software-update-title').textContent = restoring ? '版本回退' : '软件更新';
-    showUpdateStatus({ phase: 'queued' }, restoring);
-    $('software-update-close').disabled = true;
-    updateDialog.showModal();
+    const startedAt = Date.now();
+    updateProgress.start(startedAt, false, restoring);
     const { job_id: jobId } = await request('software-update', operation, 150000);
-    const updateTimeout = 15 * 60 * 1000;
-    let deadline = performance.now() + updateTimeout;
-    let lastDownloadProgress, lastDownloadAttempt;
-    let inactive = 0;
-    while (performance.now() < deadline) {
-      await new Promise(resolve => setTimeout(resolve, 1000));
-      let status;
-      try { status = await request('software-update', undefined, 4000); }
-      catch (error) {
-        if (restoring && error.status === 404) {
-          location.reload();
-          return;
-        }
-        continue;
-      }
-      const job = status.job?.job_id === jobId ? status.job : null;
-      if (job) {
-        if (job.phase === 'download') {
-          const progress = job.received_bytes ?? job.progress;
-          const attempt = job.retry_attempt ?? lastDownloadAttempt;
-          // A slow transfer can take longer than the timeout while still making progress.
-          if ((Number.isFinite(progress) && progress !== lastDownloadProgress) || attempt !== lastDownloadAttempt) {
-            deadline = performance.now() + updateTimeout;
-            lastDownloadProgress = progress;
-            lastDownloadAttempt = attempt;
-          }
-        }
-        showUpdateStatus(job, restoring);
-        if (job.phase === 'failed') return;
-        if (job.phase === 'done' && (restoring || status.current === version)) {
-          await new Promise(resolve => setTimeout(resolve, 1200));
-          location.reload();
-          return;
-        }
-      }
-      inactive = status.active ? 0 : inactive + 1;
-      if (inactive >= 3) throw new Error('更新未完成，请检查设备日志');
-    }
-    throw new Error('等待更新完成超时，请检查设备');
+    await monitorUpdate({ jobId, version, startedAt, mode: restoring ? 'restore' : 'online', backupId });
   } catch (error) {
-    if (updateDialog.open) showUpdateStatus({ phase: 'failed', error: error.message, rollback: 'unknown' }, restoring);
-    else toast(`${restoring ? '版本回退失败' : '软件更新失败'}：${error.message}`, true);
+    if (!updateProgress.open) updateProgress.start(Date.now(), false, restoring);
+    updateProgress.show({ phase: 'failed', error: error.message });
+    updateProgress.allowContinue(restoring ? () => checkSoftwareUpdate(backupId) : checkSoftwareUpdate);
   } finally {
-    $('software-update-close').disabled = false;
+    updateProgress.finish();
     softwareUpdateBusy = false;
     notifyFrames('studio-software-update-busy', { busy: false });
   }
@@ -835,6 +821,8 @@ window.addEventListener('message', event => {
       audioToggleSetting(event, 'mouth-audio');
     } else if (event.data?.type === 'studio-software-update-request') {
       checkSoftwareUpdate();
+    } else if (event.data?.type === 'studio-offline-update-request') {
+      openOfflineSoftwareUpdate();
     } else if (event.data?.type === 'studio-software-rollback-request' && typeof event.data.backupId === 'string') {
       checkSoftwareUpdate(event.data.backupId);
     }
@@ -950,7 +938,7 @@ const workspaces = createWorkspaceController({
     if (isControlWorkspace(page)) {
       syncDebugMode();
       notifyFrames('studio-device-versions', { versions: info?.device_versions || null,
-        softwareUpdate: info?.supports_software_update, busy: softwareUpdateBusy,
+        softwareUpdate: info?.supports_software_update, offlineUpdate: info?.supports_offline_software_update, busy: softwareUpdateBusy,
         ...(Object.hasOwn(info || {}, 'software_rollback_backup') ? { rollbackBackup: info.software_rollback_backup } : {}) });
     }
   },
@@ -1128,12 +1116,6 @@ async function poll() {
     request('resources').then(data => deviceStatus.renderResources(data))
       .catch(() => deviceStatus.renderResources(null))
       .finally(() => { resourceRequestPending = false; });
-    if (info?.studio_language && !languageSaving) {
-      const revision = languageRevision;
-      request('language').then(preference => {
-        if (!languageSaving && revision === languageRevision) applyStudioLanguage(preference);
-      }).catch(error => console.debug('Studio 语言读取失败', error.message));
-    }
   }
   stateRequestPending = true;
   stateRequestStarted = started;
@@ -1254,11 +1236,14 @@ function applyMode() {
 async function init() {
   try {
     applySessionInfo(await request('info'));
-    if (info.studio_language && !info.studio_language.configured) {
-      const language = getStoredLanguage();
-      if (language) await saveStudioLanguage(language, true);
-      else applyStudioLanguage(info.studio_language);
+    if (info.studio_language) {
+      const preferred = info.studio_language;
+      const language = preferred.configured ? preferred.default_language || preferred.language : browserLanguage();
+      setLanguage(language, { persist: false });
+      await saveStudioLanguage(language);
     }
+    languageToggle.disabled = false;
+    if (info.supports_software_update) resumeSoftwareUpdate();
     const onCameraError = message => statusToast(message, true, { source: 'camera-status' });
     cameraPreview = info.studio ? createMediaPreview({ onError: onCameraError })
       : createCameraPreview({ request, headers: requestHeaders, onError: onCameraError });

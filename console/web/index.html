@@ -362,8 +362,26 @@
       <p id="cpu-overheating-message">CPU 温度过高，已降低运行频率，部分功能可能受影响。请关机冷却几分钟，再重新开机。</p>
       <form method="dialog" class="dialog-actions"><button class="primary" type="submit">知道了</button></form>
     </dialog>
+    <dialog id="offline-update-dialog" aria-labelledby="offline-update-title">
+      <h2 id="offline-update-title">离线更新</h2>
+      <p>从发布页下载同一版本的源码包和构建包，再从电脑加载。</p>
+      <div class="offline-update-files">
+        <div><button type="button" id="offline-source-load">加载源码包</button><input type="file" id="offline-source-file" accept=".tar" hidden><span id="offline-source-status" role="status">尚未选择文件</span><progress id="offline-source-progress" max="100" aria-label="源码包上传进度" hidden></progress></div>
+        <div><button type="button" id="offline-build-load">加载构建包</button><input type="file" id="offline-build-file" accept=".tar" hidden><span id="offline-build-status" role="status">尚未选择文件</span><progress id="offline-build-progress" max="100" aria-label="构建包上传进度" hidden></progress></div>
+      </div>
+      <p id="offline-update-error" role="alert" hidden></p>
+      <form method="dialog" class="dialog-actions">
+        <button id="offline-update-cancel" type="submit">取消</button>
+        <button class="primary" id="offline-update-start" type="button">开始更新</button>
+      </form>
+    </dialog>
     <dialog id="software-update-progress" aria-labelledby="software-update-title">
       <h2 id="software-update-title">软件更新</h2>
+      <div class="software-update-timing">
+        <span>总耗时 <strong id="software-update-elapsed">00:00</strong></span>
+        <span>阶段耗时 <strong id="software-update-stage-elapsed">00:00</strong></span>
+      </div>
+      <ol id="software-update-steps" class="software-update-steps" aria-label="更新步骤"></ol>
       <p id="software-update-stage" role="status"></p>
       <div id="software-update-transfer" hidden>
         <div class="software-update-transfer-summary">
@@ -377,8 +395,13 @@
           <div id="software-update-eta-detail" hidden><dt>预计剩余时间</dt><dd id="software-update-eta">—</dd></div>
         </dl>
       </div>
+      <p id="software-update-connection" role="status" hidden>等待设备服务重新连接，已保留上次进度。</p>
+      <details id="software-update-activity" open>
+        <summary>操作记录</summary>
+        <ul id="software-update-log"></ul>
+      </details>
       <p id="software-update-error" role="alert" hidden></p>
-      <form method="dialog" class="dialog-actions"><button id="software-update-close" type="submit">关闭</button></form>
+      <form method="dialog" class="dialog-actions"><button id="software-update-close" type="submit">关闭</button><button id="software-update-retry" class="primary" type="button" hidden>继续</button></form>
     </dialog>
     <script type="module" src="/src/main.js"></script>
   </body>

@@ -4,6 +4,39 @@
 const STORAGE_KEY = 'wonderduck-ui-language';
 
 const ENGLISH = new Map(Object.entries({
+  '设置默认语言': 'Set default language',
+  '是否将当前语言设为默认语言？取消后，本次切换仍生效。': 'Set the current language as the default? Cancel keeps this change for the current session.',
+  '从发布页下载同一版本的源码包和构建包，再从电脑加载。': 'Download the source and build packages for the same release, then select them from your computer.',
+  '加载源码包': 'Load source package', '加载构建包': 'Load build package',
+  '源码包上传进度': 'Source package upload progress', '构建包上传进度': 'Build package upload progress',
+  '请加载源码包': 'Load the source package', '请加载构建包': 'Load the build package',
+  '开始更新': 'Start update', '正在校验离线更新包': 'Verifying the offline update packages',
+  '正在导入离线源码': 'Importing the offline source', '请等待两个包上传完成': 'Wait for both packages to finish uploading.',
+  '已上传到设备': 'Uploaded to the device', '上传失败': 'Upload failed', '离线更新包上传中断，请重新加载': 'Upload interrupted. Select the package again.',
+  '离线更新包格式无效': 'Invalid offline update package format', '离线更新包类型无效': 'Invalid offline package type',
+  '离线更新包大小无效': 'Invalid offline package size', '离线更新暂存目录无效': 'Invalid offline upload directory',
+  '当前已安装此构建': 'This build is already installed',
+  '正在检查网络和软件更新': 'Checking the network and looking for updates',
+  '设备无法连接更新服务器，请检查网络连接后重试': 'The device cannot reach the update server. Check its network connection and try again.',
+  '启动网络时间同步失败': 'Could not start network time synchronization',
+  '网络时间同步超时，请检查设备是否能访问互联网后重试': 'Time synchronization timed out. Check the device’s internet connection and try again.',
+  '总耗时': 'Total elapsed', '阶段耗时': 'Step elapsed', '更新步骤': 'Update steps', '操作记录': 'Activity log',
+  '等待设备服务重新连接，已保留上次进度。': 'Reconnecting to the device. Last reported progress is shown.',
+  '检查发布包': 'Check release', '下载安装包': 'Download bundle', '校验安装包': 'Verify bundle',
+  '保存回退文件': 'Save rollback files', '获取源码': 'Fetch source', '机器人休息': 'Rest robot',
+  '安装软件': 'Install software', '重启与验收': 'Restart and verify',
+  '检查工作区和安装权限': 'Checking source worktrees and installation permissions',
+  '读取发布清单并核对签名': 'Reading and verifying the signed release manifest',
+  '下载构建包': 'Downloading the build', '校验构建包 SHA-256': 'Verifying the build SHA-256',
+  '保存现有软件以备回退': 'Saving the installed software for rollback',
+  '获取发布分支': 'Fetching the release branch', '获取发布标签并核对源码版本': 'Fetching the release tag and checking its source revision',
+  '准备更新中断后的恢复程序': 'Preparing recovery for an interrupted update',
+  '等待机器人休息并锁定控制': 'Waiting for the robot to rest and locking controls', '停止机器人服务': 'Stopping the robot service',
+  '切换 WonderDuck 与 Studio 源码': 'Switching the WonderDuck and Studio source revisions',
+  '解压、安装并校验运行组件': 'Extracting, installing and verifying runtime components',
+  '启动机器人服务': 'Starting the robot service', '检查机器人、Studio 和网页操控服务': 'Checking the robot, Studio and web control services',
+  '恢复更新前的文件': 'Restoring the previous software files', '启动并检查恢复后的服务': 'Starting and checking the restored services',
+  '新版服务检查通过': 'Updated services passed their checks',
   '设备控制侧栏': 'Device control sidebar', '控制台页面': 'Console pages', '运动控制': 'Motion control',
   '目标追踪': 'Object tracking', '行人跟随': 'Person following', '避障行走': 'Avoid Obstacles',
   '设备状态': 'Device status', '动作编辑': 'Action editor', '舵机调试': 'Servo tuning',
@@ -1386,6 +1419,7 @@ function translateStatusDetails(rest) {
 // Only translate known message prefixes; the detail may contain a user name,
 // path or diagnostics and is preserved unless it is itself a known message.
 const MESSAGE_PREFIXES = new Map(Object.entries({
+  '启动网络时间同步失败': 'Could not start network time synchronization',
   '休息未完成，继续重启服务': 'Rest did not complete. Restarting the service',
   '录音不可用': 'Recording unavailable', '录音操作失败': 'Recording failed', '删除录音失败': 'Could not delete recording',
   '语言设置保存失败': 'Could not save the language setting',
@@ -1478,10 +1512,19 @@ const listeners = new Set();
 let language = 'zh';
 let observer;
 
-function savedLanguage() {
+export function browserLanguage() {
+  const locales = navigator.languages?.length ? navigator.languages : [navigator.language];
+  for (const locale of locales) {
+    const primary = locale?.split('-')[0].toLowerCase();
+    if (primary === 'zh' || primary === 'en') return primary;
+  }
+  return 'zh';
+}
+
+function initialLanguage() {
   const requested = new URLSearchParams(location.search).get('lang');
   if (requested === 'en' || requested === 'zh') return requested;
-  return getStoredLanguage() || 'zh';
+  return browserLanguage();
 }
 
 export function getStoredLanguage() {
@@ -1610,7 +1653,7 @@ function updateTree(root) {
   }
 }
 
-export function setLanguage(next, { persist = true } = {}) {
+export function setLanguage(next, { persist = false } = {}) {
   if (next !== 'zh' && next !== 'en') return;
   language = next;
   document.documentElement.lang = next === 'en' ? 'en' : 'zh-CN';
@@ -1626,7 +1669,7 @@ export function onLanguageChange(listener) {
 }
 
 function start() {
-  language = savedLanguage();
+  language = initialLanguage();
   setLanguage(language, { persist: false });
   observer = new MutationObserver(records => {
     for (const record of records) {
@@ -1640,11 +1683,6 @@ function start() {
 }
 
 window.WonderduckLanguage = { getLanguage, setLanguage, translate, translateServoStatus, setLocalizedText, sourceText, onLanguageChange };
-window.addEventListener('storage', event => {
-  if (event.key === STORAGE_KEY && (event.newValue === 'zh' || event.newValue === 'en')) {
-    setLanguage(event.newValue, { persist: false });
-  }
-});
 window.addEventListener('message', event => {
   if (window.parent === window || event.source !== window.parent || event.data?.type !== 'studio-language') return;
   try {
@@ -1652,7 +1690,7 @@ window.addEventListener('message', event => {
     if (parent.protocol !== location.protocol || parent.hostname !== location.hostname) return;
     if (document.referrer && new URL(document.referrer).origin !== event.origin) return;
   } catch { return; }
-  setLanguage(event.data.language);
+  setLanguage(event.data.language, { persist: false });
 });
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
 else start();

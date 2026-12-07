@@ -1,15 +1,56 @@
 import hashlib
+import http.client
+
+from io import BytesIO
 import json
 from pathlib import Path
+import subprocess
 import tempfile
+import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from http.server import ThreadingHTTPServer
 
 from app.system import software_update
 from app.system.runtime_config import software_build
+from server import Handler, RequestBody
 
 
 class SoftwareUpdateTests(unittest.TestCase):
+    def test_upload_and_device_data_routes_read_query_parameters(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server, \
+                patch.object(software_update, "available", return_value=True), \
+                patch.object(software_update, "active", return_value=False):
+            server.studio = True
+            server.robot_root = Path(directory)
+            server.controller = SimpleNamespace(
+                token="test-token", demo=False, readonly=False, lock=threading.RLock(),
+                client_workspaces={"test-client": ("system", 0)},
+            )
+            worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .05})
+            worker.start()
+            try:
+                headers = {"X-Console-Client": "test-client", "X-Console-Token": "test-token",
+                           "X-Studio-Workspace": "system", "Content-Type": "application/octet-stream"}
+                for path, body, expected in (
+                        ("/api/software-update/package?kind=source", b"source", 200),
+                        ("/api/device-data?kind=gamepad-idle", b"not-json", 400)):
+                    connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=2)
+                    try:
+                        connection.request("POST", path, body=body, headers=headers)
+                        response = connection.getresponse()
+                        response.read()
+                        self.assertEqual(response.status, expected)
+                    finally:
+                        connection.close()
+                source = software_update.upload_location(server.robot_root, "test-client") / "source.tar"
+                self.assertEqual(source.read_bytes(), b"source")
+            finally:
+                server.shutdown()
+                worker.join()
+
     def test_rollback_schedules_only_the_displayed_backup(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -31,11 +72,47 @@ class SoftwareUpdateTests(unittest.TestCase):
                                                         "backup_id": backup_id}, 8090)
             self.assertEqual(schedule.call_args.args[-1], ["--rollback", backup_id])
 
+    def test_offline_requires_both_packages_and_preserves_them_after_rejection(self):
+        client = 'offline-client'
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            request = dict(action='offline-install', language='zh')
+            with patch.object(software_update, 'active', return_value=False), \
+                    patch.object(software_update, 'software_build', return_value=('0.1.5', None)), \
+                    patch.object(software_update, 'synchronize_clock') as sync, \
+                    patch.object(software_update, 'schedule_update') as schedule, \
+                    patch.object(software_update, 'run_updater') as preflight:
+                with self.assertRaisesRegex(ValueError, '请加载源码包'):
+                    software_update.handle(root, '/run/robotd.sock', request, 8090, client)
+                software_update.upload_package(root, client, 'source', 3, RequestBody(BytesIO(b'src'), 3))
+                with self.assertRaisesRegex(ValueError, '请加载构建包'):
+                    software_update.handle(root, '/run/robotd.sock', request, 8090, client)
+                preflight.assert_not_called()
+                software_update.upload_package(root, client, 'build', 3, RequestBody(BytesIO(b'bad'), 3))
+                preflight.side_effect = RuntimeError('运行包 SHA-256 不匹配')
+                with self.assertRaisesRegex(RuntimeError, 'SHA-256'):
+                    software_update.handle(root, '/run/robotd.sock', request, 8090, client)
+                schedule.assert_not_called()
+                uploads = software_update.upload_location(root, client)
+                self.assertEqual((uploads / 'source.tar').read_bytes(), b'src')
+                software_update.upload_package(root, client, 'build', 3, RequestBody(BytesIO(b'new'), 3))
+                preflight.side_effect = None
+                preflight.return_value = json.dumps({'version': '0.1.6', 'sha256': 'a' * 64})
+                accepted = software_update.handle(root, '/run/robotd.sock', request, 8090, client)
+                sync.assert_not_called()
+                scheduled = schedule.call_args.args[0]
+                self.assertNotIn('--source', scheduled)
+                source, build = map(Path, scheduled[scheduled.index('--offline') + 1:][:2])
+                self.assertEqual((source.read_bytes(), build.read_bytes()), (b'src', b'new'))
+                self.assertEqual(source.parent.name, '.software-update-offline-' + accepted['job_id'])
+
     def test_matching_version_is_compared_by_digest(self):
         installed = "a" * 64
         for current_digest, expected_version in ((installed, None), ("b" * 64, "0.1.5"), (None, "0.1.5")):
             with self.subTest(current_digest=current_digest), \
                     patch.object(software_update, "software_build", return_value=("0.1.5", current_digest)), \
+                    patch.object(software_update, "check_update_network"), \
+                    patch.object(software_update, "synchronize_clock"), \
                     patch.object(software_update, "run_updater",
                                  return_value=json.dumps({"version": "0.1.5", "sha256": installed,
                                                           "release_notes": "Notes for this version"})):
@@ -49,10 +126,53 @@ class SoftwareUpdateTests(unittest.TestCase):
     def test_new_version_includes_release_notes(self):
         latest = {"version": "0.1.5", "sha256": "b" * 64, "release_notes": "First change\nSecond change"}
         with patch.object(software_update, "software_build", return_value=("0.1.4", "a" * 64)), \
+                patch.object(software_update, "check_update_network"), \
+                patch.object(software_update, "synchronize_clock"), \
                 patch.object(software_update, "run_updater", return_value=json.dumps(latest)):
             result = software_update.handle(Path("/robot"), "/run/robotd.sock",
                                             {"action": "check", "language": "en"}, 8090)
         self.assertEqual(result, {"current": "0.1.4", **latest})
+
+    def test_check_probes_network_before_restarting_time_service(self):
+        steps = []
+        old_stamp, new_stamp = (1, 100), (2, 200)
+        with patch.object(software_update, "clock_sync_stamp",
+                          side_effect=(old_stamp, old_stamp, old_stamp, new_stamp)), \
+                patch.object(software_update, "check_update_network", side_effect=lambda source: steps.append(source)), \
+                patch.object(software_update.time, "sleep"), \
+                patch.object(software_update, "_run", side_effect=lambda *_: steps.append("NTP")) as run, \
+                patch.object(software_update, "software_build", return_value=("0.1.5", None)), \
+                patch.object(software_update, "run_updater", side_effect=lambda *_: steps.append("HTTPS") or
+                             json.dumps({"version": "0.1.5", "sha256": "a" * 64})):
+            software_update.handle(Path("/robot"), "/run/robotd.sock",
+                                   {"action": "check", "language": "zh"}, 8090)
+        self.assertEqual(steps, ["gitee", "NTP", "HTTPS"])
+        self.assertEqual(run.call_args.args[0][-2:], ["restart", "systemd-timesyncd.service"])
+
+    def test_network_timeout_stops_before_time_sync(self):
+        with patch.object(software_update, "software_build", return_value=("0.1.5", None)), \
+                patch.object(software_update.subprocess, "run", side_effect=subprocess.TimeoutExpired("probe", 5)) as probe, \
+                patch.object(software_update, "synchronize_clock") as sync, \
+                patch.object(software_update, "run_updater") as updater:
+            with self.assertRaisesRegex(RuntimeError, "设备无法连接更新服务器"):
+                software_update.handle(Path("/robot"), "/run/robotd.sock",
+                                       {"action": "check", "language": "en"}, 8090)
+        self.assertEqual(probe.call_args.args[0][-1], "api.github.com")
+        self.assertEqual(probe.call_args.kwargs["timeout"], 5)
+        sync.assert_not_called()
+        updater.assert_not_called()
+
+    def test_check_reports_time_sync_timeout_before_connecting(self):
+        with patch.object(software_update, "clock_sync_stamp", return_value=(1, 100)), \
+                patch.object(software_update.time, "monotonic", side_effect=(0, 0, 25)), \
+                patch.object(software_update, "check_update_network"), \
+                patch.object(software_update, "_run"), \
+                patch.object(software_update, "software_build", return_value=("0.1.5", None)), \
+                patch.object(software_update, "run_updater") as updater:
+            with self.assertRaisesRegex(RuntimeError, "网络时间同步超时"):
+                software_update.handle(Path("/robot"), "/run/robotd.sock",
+                                       {"action": "check", "language": "zh"}, 8090)
+        updater.assert_not_called()
 
     def test_reinstall_is_bound_to_the_confirmed_build(self):
         requested = "b" * 64

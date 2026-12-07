@@ -287,16 +287,23 @@
   placeSticks();
   let studioOrigin = null, activeStudioPage = null;
   const softwareUpdate = document.querySelector('#check-software-update');
+  const offlineUpdate = document.querySelector('#offline-software-update');
   const softwareRollback = document.querySelector('#rollback-software-update');
   let rollbackBackup = null;
   function setSoftwareUpdateBusy(busy) {
     softwareUpdate.disabled = busy;
+    offlineUpdate.disabled = busy;
     softwareRollback.disabled = busy || !rollbackBackup;
   }
   softwareUpdate.addEventListener('click', () => {
     if (!studioOrigin || body.dataset.consolePage !== 'system') return;
     setSoftwareUpdateBusy(true);
     window.parent.postMessage({ type: 'studio-software-update-request' }, studioOrigin);
+  });
+  offlineUpdate.addEventListener('click', () => {
+    if (!studioOrigin || body.dataset.consolePage !== 'system') return;
+    setSoftwareUpdateBusy(true);
+    window.parent.postMessage({ type: 'studio-offline-update-request' }, studioOrigin);
   });
   softwareRollback.addEventListener('click', () => {
     if (!studioOrigin || body.dataset.consolePage !== 'system' || !rollbackBackup) return;
@@ -456,6 +463,7 @@
       document.getElementById('device-image-version').textContent = versions?.image_version || '未配置';
       document.getElementById('device-software-version').textContent = versions?.software_version || '未读取';
       softwareUpdate.hidden = event.data.softwareUpdate !== true;
+      offlineUpdate.hidden = event.data.offlineUpdate !== true;
       rollbackBackup = event.data.rollbackBackup;
       softwareRollback.hidden = softwareUpdate.hidden || !Object.hasOwn(event.data, 'rollbackBackup');
       softwareRollback.title = rollbackBackup?.version || '没有可回退的版本';

@@ -165,21 +165,23 @@ def _send(port, payload):
     return dict(sent=True)
 
 
-def _current_mode():
+def _current_network():
     try:
         values = _run("nmcli", "-g", "GENERAL.STATE,GENERAL.CON-UUID",
                       "device", "show", INTERFACE, timeout=2).splitlines()
         if len(values) != 2 or not values[0].startswith("100 ") or not values[1]:
-            return None
+            return None, None
         mode = _run("nmcli", "-g", "802-11-wireless.mode", "connection", "show",
                     "uuid", values[1], timeout=2).strip()
+        ssid = _run("nmcli", "-e", "no", "-g", "802-11-wireless.ssid", "connection", "show",
+                    "uuid", values[1], timeout=2).strip()
         if mode == "ap":
-            return "ap"
+            return "ap", ssid
         if mode in ("infrastructure", "", "--"):
-            return "station"
+            return "station", ssid
     except (OSError, RuntimeError):
         pass
-    return None
+    return None, None
 
 
 def _announce_switch(mode, ssid=None):
@@ -205,15 +207,15 @@ def connect(command):
         raise ValueError("请输入 Wi-Fi 名称和密码")
     payload = json.dumps({"setwifi": {"ssid": ssid, "passwd": password}},
                          ensure_ascii=False).encode("utf-8")
-    before = _current_mode()
+    before, current_ssid = _current_network()
     result = _send(9026, payload)
-    if before != "station":
+    if before != "station" or current_ssid != ssid:
         _announce_switch("station", ssid)
     return result
 
 
 def hotspot():
-    before = _current_mode()
+    before, _ssid = _current_network()
     result = _send(9028, b"resetwifi")
     if before != "ap":
         _announce_switch("ap")
