@@ -19,6 +19,7 @@ const ENGLISH = new Map(Object.entries({
   '正在检查网络和软件更新': 'Checking the network and looking for updates',
   '内网': 'Intranet', '无法读取更新来源': 'Could not read the update source',
   '内网更新配置无效': 'Invalid intranet update configuration',
+  '安装预发布版本前请启用内网测试更新': 'Enable intranet test updates before installing a prerelease',
   '设备无法连接更新服务器，请检查网络连接后重试': 'The device cannot reach the update server. Check its network connection and try again.',
   '启动网络时间同步失败': 'Could not start network time synchronization',
   '网络时间同步超时，请检查设备是否能访问互联网后重试': 'Time synchronization timed out. Check the device’s internet connection and try again.',
