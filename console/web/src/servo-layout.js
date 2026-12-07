@@ -79,10 +79,18 @@ export function createServoLayout({ viewport, canvas, scaleInput, layoutLockButt
 
   function placeMissing(ids) {
     if (!ids.length) return;
+    // Previously saved layouts may predate the optional wing cards.
+    for (const [id, x, y] of defaultLayout.layout) {
+      if ((id !== 35 && id !== 36) || !ids.includes(id)) continue;
+      const occupied = [...positions].some(([other, position]) =>
+        items.has(other) && x < position.x + cardWidth() && x + cardWidth() > position.x &&
+        y < position.y + cardHeight() && y + cardHeight() > position.y);
+      if (!occupied) positions.set(id, { x, y });
+    }
     let bottom = MARGIN;
     for (const [id, position] of positions) if (items.has(id)) bottom = Math.max(bottom, position.y + cardHeight() + GAP);
     const cols = columns();
-    ids.forEach((id, index) => positions.set(id, {
+    ids.filter(id => !positions.has(id)).forEach((id, index) => positions.set(id, {
       x: Math.round(MARGIN + (index % cols) * (cardWidth() + GAP)),
       y: Math.round(bottom + Math.floor(index / cols) * (cardHeight() + GAP)),
     }));

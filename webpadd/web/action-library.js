@@ -6,8 +6,10 @@
   const selectedName = document.querySelector('#control-action-name');
   const options = document.querySelector('#control-action-options');
   const run = document.querySelector('#control-action-run');
+  const modelSelect = document.querySelector('#control-model-select');
   const pending = new Map();
   let nextRequest = 0, listGeneration = 0, selected = '', active = false, busy = false;
+  let modelListGeneration = 0, modelsReady = false;
   panel.hidden = false;
 
   function feedback(text, error = false) {
@@ -27,11 +29,37 @@
     selectedName.toggleAttribute('data-i18n-skip', !!selected);
     if (selectedName.textContent !== name) selectedName.textContent = name;
     select.disabled = active || busy;
+    modelSelect.disabled = active || busy || !modelsReady;
     run.disabled = busy || (!active && !selected);
     const label = active ? '停止' : '运行';
     if (run.textContent !== label) run.textContent = label;
     run.setAttribute('aria-label', active ? '停止动作' : '运行动作');
     run.title = active ? '停止动作并归还控制' : '播放动作时停止当前策略，结束后不会自动恢复';
+  }
+
+  async function refreshModels() {
+    const generation = ++modelListGeneration;
+    try {
+      const { models } = await request('list-models');
+      if (generation !== modelListGeneration) return;
+      if (!Array.isArray(models) || models.some(model => !/^custom_[0-9a-f]{32}$/.test(model?.id)
+          || typeof model.name !== 'string')) throw new Error('无法读取自定义模型');
+      const selectedModel = modelSelect.value;
+      modelSelect.replaceChildren(new Option(models.length ? '选择模型' : '暂无模型', ''));
+      for (const model of models) {
+        const option = new Option(model.name, model.id);
+        option.setAttribute('data-i18n-skip', '');
+        modelSelect.add(option);
+      }
+      if (models.some(model => model.id === selectedModel)) modelSelect.value = selectedModel;
+      modelsReady = models.length > 0;
+    } catch {
+      if (generation !== modelListGeneration) return;
+      modelsReady = false;
+      modelSelect.replaceChildren(new Option('无法读取自定义模型', ''));
+    }
+    render();
+    modelSelect.dispatchEvent(new Event('change'));
   }
 
   function closeOptions() {
@@ -125,7 +153,9 @@
   });
   window.addEventListener('message', event => {
     if (event.source !== window.parent || event.origin !== parentOrigin) return;
-    if (event.data?.type === 'studio-action-state' && event.data.result) {
+    if (event.data?.type === 'studio-custom-models') {
+      refreshModels();
+    } else if (event.data?.type === 'studio-action-state' && event.data.result) {
       setPlayback(event.data.result);
     } else if (event.data?.type === 'studio-action-result') {
       const waiting = pending.get(event.data.requestId);

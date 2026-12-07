@@ -13,15 +13,9 @@ import time
 import importlib.util
 
 
-PORT_DEFAULT = "/dev/ttyS3"
 IMU_ID = 200
-JOINT_IDS = (20, 21, 22, 23, 24, 30, 31, 32, 33, 34, 10, 11, 12, 13, 14)
-ALL_DEVICE_IDS = (IMU_ID, *JOINT_IDS)
-READ_ADDRESS = 56
 READ_LENGTH = 12
 READ_TIMEOUT_SECONDS = 0.040
-FAULT_ADDRESS = 208
-FAULT_LENGTH = 52
 FAULT_TIMEOUT_SECONDS = 0.005
 GYRO_RAD_PER_LSB = 0.035 * math.pi / 180.0
 # Facing the robot, the HX sensor is physically +X left, +Y up, +Z forward.
@@ -111,12 +105,6 @@ class FrameParser:
                 self.checksum_errors += 1
                 continue
             return frame[2], frame[4], frame[5:-1]
-
-
-def make_sync_read(ids):
-    params = (READ_ADDRESS, READ_LENGTH, *ids)
-    body = (0xFE, len(params) + 2, 0x82, *params)
-    return bytes((0xFF, 0xFF, *body, (~sum(body)) & 0xFF))
 
 
 def make_read(device_id, address, length):
@@ -283,57 +271,6 @@ def apply_fixed_gyro_bias(fd, bias, imu_id=IMU_ID):
         time.sleep(0.005)
     raise ValueError("固定零偏回读或融合就绪超时")
 
-
-
-def read_fault_snapshot(fd, imu_id=IMU_ID):
-    payload = read_blocks(
-        fd, make_read(imu_id, FAULT_ADDRESS, FAULT_LENGTH), (imu_id,),
-        block_length=FAULT_LENGTH, timeout_seconds=FAULT_TIMEOUT_SECONDS,
-    )[imu_id]
-    fields = (
-        "request", "reply", "flags", "sample_sequence", "sample_age_us",
-        "init_failures", "imu_bus_failures", "imu_fifo_failures",
-        "uart_errors", "checksum_errors", "rx_overruns", "main_sequence",
-        "reply_us",
-    )
-    return dict(zip(fields, struct.unpack("<13I", payload)))
-
-
-def fault_location(snapshot, token):
-    if token is None:
-        return "unknown_counter_unsynchronized"
-    if snapshot["request"] != token:
-        return "request_not_received_by_mcu"
-    if snapshot["reply"] != token:
-        return "mcu_reply_not_completed"
-    if snapshot["reply_us"] >= READ_TIMEOUT_SECONDS * 1_000_000:
-        return "mcu_reply_after_host_deadline"
-    return "mcu_reply_sent_in_time"
-
-
-def diagnose_imu_failure(fd, token, error, imu_id=IMU_ID):
-    try:
-        fault = read_fault_snapshot(fd, imu_id)
-    except (OSError, RuntimeError, TimeoutError) as probe_error:
-        print(f"IMU_LOCATION token={token} location=unknown "
-              f"cause={error} probe_error={probe_error}", flush=True)
-        return None
-    print(
-        f"IMU_LOCATION token={token} location={fault_location(fault, token)} "
-        f"mcu_request={fault['request']} mcu_reply={fault['reply']} "
-        f"imu_ready={bool(fault['flags'] & 1)} "
-        f"imu_stale={bool(fault['flags'] & 2)} "
-        f"sample_sequence={fault['sample_sequence']} "
-        f"sample_age_us={fault['sample_age_us']} "
-        f"mcu_reply_us={fault['reply_us']} "
-        f"imu_bus_failures={fault['imu_bus_failures']} "
-        f"imu_fifo_failures={fault['imu_fifo_failures']} "
-        f"uart_errors={fault['uart_errors']} "
-        f"checksum_errors={fault['checksum_errors']} "
-        f"rx_overruns={fault['rx_overruns']} cause={error}",
-        flush=True,
-    )
-    return fault["request"]
 
 
 def cross(a, b):

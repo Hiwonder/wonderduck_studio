@@ -1,6 +1,7 @@
 // Record only while the user holds the button, then send the recording for playback.
 (() => {
   const button = document.querySelector('#voice-talk');
+  if (!button) return;
   const text = button.querySelector('span');
   const notice = document.querySelector('#notice');
   let session = null;
@@ -17,7 +18,7 @@
     button.dataset.state = state;
     button.disabled = state === 'uploading';
     button.setAttribute('aria-pressed', String(state === 'recording'));
-    button.title = state === 'recording' ? '松开后发送录音' : '按住录音，松开发送';
+    button.title = state === 'recording' ? '松开后发送录音' : '按住录音，松开发送，最长 120 秒';
     text.textContent = labels[state];
   }
 
@@ -52,6 +53,7 @@
     const current = session;
     if (!current || !current.pressed) return;
     current.pressed = false;
+    clearTimeout(current.timer);
     current.send = send;
     if (!current.recorder) return; // A permission request is still pending.
     if (current.recorder.state !== 'inactive') {
@@ -99,6 +101,7 @@
         feedback(`录音失败：${event.error?.message || '麦克风不可用'}`, true);
       });
       recorder.addEventListener('stop', () => {
+        clearTimeout(current.timer);
         releaseTracks(stream);
         if (session === current) session = null;
         if (!current.send) {
@@ -124,6 +127,9 @@
         }, { once: true });
       }
       recorder.start();
+      current.timer = setTimeout(() => {
+        if (session === current) finish(true);
+      }, 120000);
       render('recording');
     } catch (error) {
       if (current.stream) releaseTracks(current.stream);

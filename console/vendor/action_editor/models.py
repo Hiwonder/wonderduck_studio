@@ -60,7 +60,3 @@ class ActionClip:
         if any(not isinstance(frame, ActionFrame) for frame in frames):
             raise TypeError("frames must contain ActionFrame values")
         object.__setattr__(self, "frames", frames)
-
-
-def frame_from_positions(positions: tuple[int | None, ...], duration_ms: int = 1000) -> ActionFrame:
-    return ActionFrame(duration_ms, positions)

@@ -248,10 +248,13 @@ fn response(reader: &mut BufReader<UnixStream>, id: u64) -> Result<serde_json::V
         "unexpected camera response"
     );
     if let Some(error) = response.error {
-        if id == 2
-            && error.code == proto::code::INTERNAL_ERROR
-            && error.message == "no frame arrived within the capture timeout"
-        {
+        // Older mediad versions used INTERNAL_ERROR only for a media.frame timeout.
+        let frame_timeout = match error.data.as_ref() {
+            Some(data) => data.get("code").and_then(serde_json::Value::as_str)
+                == Some(proto::MEDIA_FRAME_TIMEOUT),
+            None => error.code == proto::code::INTERNAL_ERROR,
+        };
+        if id == 2 && frame_timeout {
             return Err(CameraNoFrame.into());
         }
         bail!("camera: {}", error.message);
@@ -262,6 +265,26 @@ fn response(reader: &mut BufReader<UnixStream>, id: u64) -> Result<serde_json::V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_timeout_recovery_uses_the_rpc_code() {
+        for (id, code, detail, recoverable) in [
+            (2, proto::code::INTERNAL_ERROR, Some(proto::MEDIA_FRAME_TIMEOUT), true),
+            (2, proto::code::INTERNAL_ERROR, None, true),
+            (2, proto::code::INTERNAL_ERROR, Some("camera_failure"), false),
+            (2, proto::code::INVALID_PARAMS, None, false),
+            (3, proto::code::INTERNAL_ERROR, None, false),
+        ] {
+            let (client, mut peer) = UnixStream::pair().unwrap();
+            let mut error = proto::Error::new(code, "相机暂时未送达帧");
+            error.data = detail.map(|code| serde_json::json!({"code": code}));
+            let reply = proto::Response::err(Some(proto::Id::Number(id)), error);
+            serde_json::to_writer(&mut peer, &reply).unwrap();
+            peer.write_all(b"\n").unwrap();
+            let error = response(&mut BufReader::new(client), id).unwrap_err();
+            assert_eq!(camera_recoverable(&error), recoverable);
+        }
+    }
 
     #[test]
     fn on_demand_camera_only_reads_for_the_next_inference() {

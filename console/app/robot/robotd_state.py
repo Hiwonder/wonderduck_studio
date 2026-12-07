@@ -84,15 +84,31 @@ def optional_servo_observations(rows, now):
         if row.get("valid") is not True or type(raw) is not int or not 0 <= raw <= 4095:
             continue
         try:
-            sampled, _, _ = device_observation(row, now)
+            sampled, observed, _ = device_observation(row, now)
         except ValueError:
             continue
         item = dict(id=row["id"], online=True, valid=True, raw=raw,
-                    degrees=raw_to_degrees(raw), sampled_monotonic=sampled)
+                    degrees=raw_to_degrees(raw), sampled_monotonic=sampled, observed_monotonic=observed,
+                    diagnostics_available=True, encoder_reconstructed=False)
         for key in ("speed_rad_s", "load_percent", "voltage", "temperature"):
             value = row.get(key)
             if type(value) in (int, float) and math.isfinite(value):
                 item[key] = value
+        for key in ("torque", "packet_status", "register_status"):
+            value = row.get(key)
+            if type(value) is int and 0 <= value <= 255:
+                item[key] = value
+        if "packet_status" in item and "register_status" in item:
+            item["status"] = item["packet_status"] | item["register_status"]
+            item["faults"] = servo_faults(item["status"])
+        if type(row.get("moving")) is bool:
+            item["moving"] = row["moving"]
+        try:
+            item["configuration"] = device_configuration(row.get("configuration"))
+            if isinstance(row.get("configuration_error"), str):
+                item["configuration_error"] = row["configuration_error"]
+        except ValueError as error:
+            item["configuration_error"] = str(error)
         result[row["id"]] = item
     return list(result.values())
 
@@ -148,7 +164,6 @@ class RobotdController:
         self.stop = threading.Event()
         self.stream_suspended = threading.Event()
         self.devices_enabled = threading.Event()
-        self.devices_refresh = threading.Event()
         self.devices_generation = 0
         self.connection = None
         self.devices_connection = None
@@ -315,7 +330,8 @@ class RobotdController:
             try:
                 sampled, observed, error = device_observation(row, now)
                 item = dict(joint, online=row["valid"], valid=row["valid"],
-                            error=error, sampled_monotonic=sampled, observed_monotonic=observed,
+                            error=error, error_code=row.get("error_code"),
+                            sampled_monotonic=sampled, observed_monotonic=observed,
                             diagnostics_available=True, torque=None, faults=[], status=None)
                 if row["valid"]:
                     raw = row.get("raw")
@@ -448,31 +464,22 @@ class RobotdController:
                 self.devices_enabled.set()
             else:
                 self.devices_enabled.clear()
-                self.devices_refresh.clear()
                 if self.devices_connection is not None:
                     try:
                         self.devices_connection.shutdown(socket.SHUT_RDWR)
                     except OSError as error:
                         logging.debug("设备状态订阅已关闭：%s", error)
 
-    def refresh_devices(self):
-        if self.devices_enabled.is_set():
-            self.devices_refresh.set()
-
     def receive(self, connection, devices=False, generation=None):
         params = dict(hz=self.hz)
         if devices:
             params["devices"] = True
-            self.devices_refresh.clear()
         request = (json.dumps(dict(jsonrpc="2.0", id=1, method="robot.subscribe",
                                    params=params)) + "\n").encode()
         connection.sendall(request)
         pending = bytearray()
         last_received = time.monotonic()
         while not self.stop.is_set() and (not devices or self.devices_enabled.is_set()):
-            if devices and self.devices_refresh.is_set():
-                self.devices_refresh.clear()
-                connection.sendall(request)
             try:
                 data = connection.recv(65536)
             except socket.timeout:

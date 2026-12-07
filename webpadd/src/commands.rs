@@ -2,6 +2,24 @@
 
 use super::*;
 
+pub(super) async fn calibrate_tof(
+    State(state): State<AppState>,
+    axum::Json(params): axum::Json<proto::TofCalibrationParams>,
+) -> axum::Json<proto::IntentResult> {
+    let result = timeout(ACTION_TIMEOUT, async {
+        let stream = UnixStream::connect(&state.socket).await.map_err(|error| error.to_string())?;
+        let (read, mut write) = stream.into_split();
+        send_request(&mut BufReader::new(read), &mut write, 1, &proto::Call::RobotCalibrateTof(params)).await
+    }).await;
+    axum::Json(match result {
+        Ok(Ok(result)) => result,
+        error => {
+            tracing::warn!(?error, "ToF calibration request failed");
+            proto::IntentResult::refused("ToF 校准请求失败，请重试")
+        }
+    })
+}
+
 pub(super) async fn leave_studio_workspace(session: u64, request_id: u64, return_tracking_head_home: bool, state: &AppState) -> ServerMessage {
     let failure = |reason| ServerMessage::StudioLeaveResult { request_id, accepted: false, reason: Some(reason) };
     let generation = {
@@ -86,14 +104,17 @@ pub(super) async fn leave_studio_workspace(session: u64, request_id: u64, return
     }
 }
 
-pub(super) async fn dispatch_save_settings(request_id: u64, requested: settings::Settings, state: &AppState) -> ServerMessage {
+pub(super) async fn dispatch_save_settings(
+    request_id: u64, requested: settings::Settings, vision_base: Option<settings::VisionSettings>,
+    state: &AppState,
+) -> ServerMessage {
     let error = |reason| ServerMessage::SettingsResult {request_id, accepted: false, reason: Some(reason)};
     if !requested.valid() {
         return error("页面参数无效，未保存".into());
     }
     let mut guard = state.settings.lock().await;
     let mut pending = guard.clone();
-    match tokio::task::spawn_blocking(move || pending.save(requested).map(|()| pending)).await {
+    match tokio::task::spawn_blocking(move || pending.save(requested, vision_base).map(|()| pending)).await {
         Ok(Ok(saved)) => {
             *guard = saved;
             ServerMessage::SettingsResult {request_id, accepted: true, reason: None}
@@ -220,6 +241,14 @@ pub(super) async fn dispatch_maze(session: u64, params: proto::MazeParams, state
 }
 
 pub(super) async fn dispatch_motion_tracking(session: u64, mut params: proto::MotionTrackingParams, state: &AppState) -> ServerMessage {
+    if params.action == proto::MotionTrackingAction::Start
+        && params.line_speed.is_some() && params.initial_pitch.is_none()
+    {
+        params.initial_pitch = Some(state.settings.lock().await.value.as_ref()
+            .and_then(|settings| settings.vision.as_ref())
+            .map_or_else(|| settings::VisionSettings::default().line_pitch, |vision| vision.line_pitch)
+            .unwrap_or(duck_control::hx::PHYSICAL_HOME_ENCODER_TARGETS[6]));
+    }
     let response = |accepted, reason| ServerMessage::MotionTrackingResult { action: params.action, accepted, reason };
     if !params.valid() {
         return response(false, Some("目标坐标或 PID 参数无效".into()));
@@ -321,11 +350,18 @@ pub(super) async fn dispatch_head_tracking(session: u64, params: proto::HeadTrac
 pub(super) async fn dispatch_coordinated_tracking(session: u64, mut params: proto::CoordinatedTrackingParams, state: &AppState) -> ServerMessage {
     let action = params.action;
     let person_follow = params.stop_area_px.is_some();
-    let response = |accepted, reason| ServerMessage::CoordinatedTrackingResult { action, accepted, reason };
+    let response = |accepted, reason| ServerMessage::CoordinatedTrackingResult {
+        action, accepted, reason, awaiting_input: false,
+    };
     if !params.valid() { return response(false, Some("目标、相机或联合追踪参数无效".into())); }
     if params.action == proto::MotionTrackingAction::Start
-        && let Err(reason) = acquire_human(session, state).await
-    { return response(false, Some(reason)); }
+        && let Err(error) = claim_human(session, state).await
+    {
+        let awaiting_input = error == ControlClaimError::AwaitingInput;
+        return ServerMessage::CoordinatedTrackingResult {
+            action, accepted: false, reason: Some(error.into()), awaiting_input,
+        };
+    }
     let (reply, receiver) = oneshot::channel();
     let (human_generation, tracking_generation, desired_params) = {
         let mut control = state.control.lock().await;
@@ -415,7 +451,7 @@ pub(super) async fn dispatch_speed(
     state: &AppState,
 ) -> ServerMessage {
     if !linear_speed.is_finite()
-        || !(MIN_LINEAR_SPEED..=MAX_LINEAR).contains(&linear_speed)
+        || linear_speed < MIN_LINEAR_SPEED
         || !turn_speed.is_finite()
         || !(0.0..=MAX_ANGULAR).contains(&turn_speed)
     {
@@ -423,15 +459,36 @@ pub(super) async fn dispatch_speed(
             message: format!("线速度范围0～{MAX_LINEAR} m/s，转向范围0～{MAX_ANGULAR} rad/s"),
         };
     }
-    let mut control = state.control.lock().await;
-    if control.owner.is_some_and(|owner| owner != session) {
+    let _update = state.manual_speed_lock.lock().await;
+    if state.control.lock().await.owner.is_some_and(|owner| owner != session) {
         return ServerMessage::Error { message: "控制权已被其他设备占用".into() };
     }
-    control.linear_speed = linear_speed;
-    control.turn_speed = turn_speed;
-    ServerMessage::Controls {
-        controls: control.view_for(Some(session), Instant::now()),
-    }
+    let limits = proto::ManualSpeed { linear: linear_speed, turn: turn_speed };
+    update_manual_speed(session, state, proto::ManualSpeedParams { limits: Some(limits), debug: None }).await
+}
+
+pub(super) async fn dispatch_speed_debug(session: u64, enabled: bool, state: &AppState) -> ServerMessage {
+    let _update = state.manual_speed_lock.lock().await;
+    update_manual_speed(session, state, proto::ManualSpeedParams { limits: None, debug: Some(enabled) }).await
+}
+
+async fn update_manual_speed(session: u64, state: &AppState, params: proto::ManualSpeedParams) -> ServerMessage {
+    let Ok(status) = robot_manual_speed(&state.socket, params).await else {
+        return ServerMessage::Error { message: "共享速度上限设置失败".into() };
+    };
+    let mut control = state.control.lock().await;
+    control.update_manual_speed(status);
+    ServerMessage::Controls { controls: control.view_for(Some(session), Instant::now()) }
+}
+
+pub(super) async fn robot_manual_speed(socket: &Path, params: proto::ManualSpeedParams) -> Result<proto::ManualSpeedResult, String> {
+    let deadline = Duration::from_millis(500);
+    timeout(deadline, async {
+        let (read, mut write) = UnixStream::connect(socket).await.map_err(|error| error.to_string())?.into_split();
+        let mut reader = BufReader::new(read);
+        send_request_timed(&mut reader, &mut write, 1,
+            &proto::Call::RobotManualSpeed(params), deadline).await
+    }).await.map_err(|_| "设置共享速度上限超时".to_owned())?
 }
 
 pub(super) async fn dispatch_obstacle(
@@ -495,7 +552,10 @@ pub(super) async fn dispatch_obstacle(
     }
 }
 
-pub(super) async fn dispatch_action(session: u64, action: Action, state: &AppState) -> ServerMessage {
+pub(super) async fn dispatch_action(session: u64, action: Action, model_id: Option<&str>, state: &AppState) -> ServerMessage {
+    if action == Action::CustomModel && !model_id.is_some_and(proto::is_custom_model_id) {
+        return action_result(action, Err("自定义模型无效".into()));
+    }
     if action == Action::Shutdown {
         if let Err(reason) = acquire_human(session, state).await {
             return action_result(action, Err(reason));
@@ -579,17 +639,21 @@ pub(super) async fn dispatch_action(session: u64, action: Action, state: &AppSta
             .await.map(|reply| proto::IntentResult { accepted: reply.accepted, reason: reply.reason });
         action_result(action, reply)
     } else {
-        perform_action(action, generation, state).await
+        run_action(action, generation, state, model_id).await
     };
     let mut control = state.control.lock().await;
     control.human_actions -= 1;
-    if control.owner == Some(session) && control.human_generation == generation && control.input.neutral() {
+    if control.owner == Some(session) && control.human_generation == generation && !control.input.requests_control() {
         control.owner_idle_since = Some(Instant::now());
     }
     result
 }
 
 pub(super) async fn acquire_human(session: u64, state: &AppState) -> Result<(), String> {
+    claim_human(session, state).await.map_err(String::from)
+}
+
+async fn claim_human(session: u64, state: &AppState) -> Result<(), ControlClaimError> {
     let generation = {
         let mut control = state.control.lock().await;
         if !control.claim(session, Instant::now())? {
@@ -600,23 +664,23 @@ pub(super) async fn acquire_human(session: u64, state: &AppState) -> Result<(), 
     let result = lease_request(state, session, generation, proto::HumanControlAction::AcquireIfFree).await;
     let mut control = state.control.lock().await;
     if control.owner != Some(session) || control.human_generation != generation {
-        return Err("操作已失效，请重新操作".into());
+        return Err(ControlClaimError::Rejected("操作已失效，请重新操作".into()));
     }
     control.human_acquiring = false;
     match result {
         Ok(result) if result.accepted && control.human_held => Ok(()),
         Ok(result) => {
             control.lose_human_control();
-            Err(match result.reason.as_deref() {
+            Err(ControlClaimError::Rejected(match result.reason.as_deref() {
                 Some("busy") => "控制权已被其他设备占用".into(),
                 Some("robot_busy") => "机器人正在执行动作或尚未准备好".into(),
                 Some("tracking_active") => "自主追踪或避障行走正在控制机器人。".into(),
                 _ => result.reason.unwrap_or_else(|| "控制权繁忙，请松开所有控制后重新操作".into()),
-            })
+            }))
         }
         Err(error) => {
             control.lose_human_control();
-            Err(error)
+            Err(ControlClaimError::Rejected(error))
         }
     }
 }
@@ -684,6 +748,10 @@ async fn drive_prepare_calls(socket: &Path, deadline: Duration) -> Result<Vec<pr
 }
 
 pub(super) async fn perform_action(action: Action, generation: u64, state: &AppState) -> ServerMessage {
+    run_action(action, generation, state, None).await
+}
+
+async fn run_action(action: Action, generation: u64, state: &AppState, model_id: Option<&str>) -> ServerMessage {
     let calls = if matches!(action, Action::PrepareDrive | Action::ManualPrepareDrive) {
         let deadline = if action == Action::ManualPrepareDrive { Duration::from_secs(2) } else { Duration::from_millis(400) };
         match drive_prepare_calls(&state.socket, deadline).await {
@@ -699,7 +767,10 @@ pub(super) async fn perform_action(action: Action, generation: u64, state: &AppS
             Err(error) => return action_result(action, Err(error)),
         }
     } else {
-        action.calls()
+        match (action, model_id) {
+            (Action::CustomModel, Some(id)) => vec![proto::Call::RobotDo(proto::DoParams { skill: id.to_owned() })],
+            _ => action.calls(),
+        }
     };
     if calls.is_empty() && !matches!(action, Action::SitOnLoss | Action::ManualPrepareDrive) {
         return action_result(action, Err("该按键未绑定动作".into()));

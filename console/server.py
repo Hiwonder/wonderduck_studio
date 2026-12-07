@@ -17,27 +17,36 @@ import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import quote, urlsplit
 
 from app.actions.action_documents import ActionDocuments
 from app.actions.target_export import list_targets, load_targets, save_targets
+from app.models import http_api as model_http
 from app.models.model_management import ModelManager, ModelUncertainError
 from app.models.online_update import OnlineModelUpdater, device_versions
-from app.models.update_control import UpdateControl
+from app.models.update_control import ModelUpdateControlConflict, UpdateControl
 from app.robot.controller import Controller, DemoHardware
-from app.robot.protocol import REGISTERS, ACCESSORY_SERVO_IDS
+from app.robot.protocol import REGISTERS, ACCESSORY_SERVO_IDS, ImuSampleTimeout, ServoOperationError
 from app.robot.robotd_state import query_robotd
-from app.robot.studio import WORKSPACES
+from app.robot.studio import ActionCancelled, WORKSPACES
 from app.sensors.camera import Camera
 from app.sensors.qmi_imu import AuxiliaryImu
 from app.sensors.tof import TofReader
 from app.system import network, resources, service_control, software_update
-from app.system.runtime_config import AudioToggleStore, DEFAULT_NETWORK_ANNOUNCEMENT_PATH, ModelPaletteStore, robot_root, software_version
+from app.system.runtime_config import (
+    AudioToggleStore, DEFAULT_NETWORK_ANNOUNCEMENT_PATH, ModelPaletteStore,
+    StudioLanguageStore, robot_root, software_version,
+)
 from app.system.secure_transport import SecureTransport
 
 
 STATE_DIAGNOSTIC_LOCK = threading.Lock()
 STATE_DIAGNOSTIC_LAST = 0.0
+
+
+class InvalidSession(PermissionError):
+    def __init__(self):
+        super().__init__("会话无效，请刷新页面")
 
 
 def sensor_enabled(name):
@@ -112,7 +121,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ConnectionError, TimeoutError):
             self.close_connection = True
 
-    def send_headers(self, length, content_type, status=200, cache="no-cache", encoding=None):
+    def send_headers(self, length, content_type, status=200, cache="no-cache", encoding=None, *, disposition=None):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(length))
@@ -120,6 +129,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Vary", "Accept-Encoding")
         if encoding:
             self.send_header("Content-Encoding", encoding)
+        if disposition:
+            self.send_header("Content-Disposition", disposition)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "SAMEORIGIN")
         if self.close_connection:
@@ -146,34 +157,21 @@ class Handler(BaseHTTPRequestHandler):
             raise RuntimeError("当前服务未提供摄像头")
         return camera
 
-    def model_manager(self):
+    def require_session(self):
         if self.headers.get("X-Console-Token") != self.controller.token or not self.client:
-            raise PermissionError("会话无效，请刷新页面")
+            raise InvalidSession()
         origin = self.headers.get("Origin")
         if origin and urlsplit(origin).netloc != self.headers.get("Host"):
             raise PermissionError("不接受跨站操作")
-        if (not getattr(self.server, "studio", False) or self.controller.demo
-                or getattr(self.controller, "readonly", False)):
-            raise PermissionError("当前服务不提供模型管理")
-        if self.headers.get("X-Studio-Workspace") != "models":
-            raise PermissionError("请先打开模型管理")
-        manager = getattr(self.server, "model_manager", None)
-        if manager is None:
-            raise RuntimeError("当前服务未配置模型管理")
-        return manager
 
-    def online_model_updater(self):
-        self.model_manager()
-        updater = getattr(self.server, "online_model_updater", None)
-        if updater is None:
-            raise RuntimeError("当前服务未配置在线模型更新")
-        return updater
-
-    def model_operation(self):
-        return self.online_model_updater().manual_operation()
+    def model_api(self):
+        return model_http.ModelAPI(self.server, self.headers.get("X-Studio-Workspace"))
 
     def do_GET(self):
         path = urlsplit(self.path).path
+        if path == "/api/language" and self.server.studio:
+            self.send_json(self.server.studio_language.snapshot())
+            return
         if path == "/api/software-update":
             if not getattr(self.server, "studio", False) or self.controller.demo:
                 self.send_json({"error": "当前服务不提供软件更新"}, 404)
@@ -198,7 +196,9 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 versions = None
             versions = dict(versions or {}, software_version=software_version(getattr(self.server, "robot_root", None)))
+            action_position_limits = {}
             if getattr(self.server, "studio", False):
+                health = {}
                 try:
                     health = query_robotd(self.controller.path, (("robot.health", {}),), timeout=.5)["robot.health"]
                     firmware = health.get("imu_firmware_version")
@@ -206,15 +206,21 @@ class Handler(BaseHTTPRequestHandler):
                         firmware = None
                 except (OSError, ValueError, AttributeError):
                     firmware = None
+                action_position_limits = self.controller.action_position_limits(health)
                 versions = dict(versions or {}, imu_firmware_version=firmware)
             self.send_json(dict(joints=self.controller.joints, registers=registers, token=self.controller.token,
+                                action_position_limits=action_position_limits,
                                 demo=self.controller.demo, hz=self.controller.hz,
                                 imu_source=self.controller.imu_source, readonly=readonly, device_versions=versions,
                                 studio=getattr(self.server, "studio", False),
+                                studio_language=self.server.studio_language.snapshot()
+                                    if getattr(self.server, "studio", False) else None,
                                 workspaces=sorted(workspaces) if getattr(self.server, "studio", False) else None,
                                 tof_enabled=tof_enabled, head_imu_enabled=head_imu_enabled,
                                 supports_software_update=(getattr(self.server, "studio", False) and not self.controller.demo
                                     and software_update.available(self.server.robot_root)),
+                                software_rollback_backup=software_update.rollback_backup(self.server.robot_root)
+                                    if getattr(self.server, "studio", False) and not self.controller.demo else None,
                                 supports_service_restart=(getattr(self.server, "studio", False)
                                     and not self.controller.demo),
                                 supports_shutdown=(getattr(self.server, "studio", False)
@@ -328,19 +334,25 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(network.status())
             except (RuntimeError, OSError, ValueError) as error:
                 self.send_json(dict(error=str(error)), 503)
-        elif path == "/api/models":
+        elif path in model_http.GET_ROUTES or path == "/api/models/export":
             try:
-                self.send_json(self.model_manager().list_models())
+                self.require_session()
+                api = self.model_api()
+                if path == "/api/models/export":
+                    with api.open_export(self.path) as (source, name, size):
+                        disposition = "attachment; filename*=UTF-8''" + quote(name, safe="")
+                        self.send_headers(size, "application/octet-stream", cache="no-store", disposition=disposition)
+                        try:
+                            shutil.copyfileobj(source, self.wfile, length=64 * 1024)
+                        except OSError:
+                            self.close_connection = True
+                else:
+                    self.send_json(model_http.GET_ROUTES[path](api))
+            except InvalidSession as error:
+                self.send_json(dict(error=str(error), code="invalid_session"), 403)
             except PermissionError as error:
                 self.send_json(dict(error=str(error)), 403)
             except (RuntimeError, OSError, ValueError, KeyError, TypeError) as error:
-                self.send_json(dict(error=str(error)), 503)
-        elif path == "/api/models/online":
-            try:
-                self.send_json(self.online_model_updater().status())
-            except PermissionError as error:
-                self.send_json(dict(error=str(error)), 403)
-            except RuntimeError as error:
                 self.send_json(dict(error=str(error)), 503)
         elif path in ("/api/calibration/log", "/api/calibration/report"):
             if getattr(self.controller, "readonly", False):
@@ -379,30 +391,10 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", "0"))
             if length > 0:
                 body = RequestBody(self.rfile, length)
-            if self.headers.get("X-Console-Token") != self.controller.token or not self.client:
-                raise PermissionError("会话无效，请刷新页面")
-            origin = self.headers.get("Origin")
-            if origin and urlsplit(origin).netloc != self.headers.get("Host"):
-                raise PermissionError("不接受跨站操作")
+            self.require_session()
             path = urlsplit(self.path).path
-            if path == "/api/models/apply":
-                manager = self.model_manager()
-                if self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/octet-stream":
-                    raise ValueError("请选择模型文件")
-                query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
-                slots, names = query.get("slot", []), query.get("name", [])
-                if len(slots) != 1:
-                    raise ValueError("模型选项无效")
-                if len(names) > 1:
-                    raise ValueError("模型文件名无效")
-                self.connection.settimeout(60)
-                try:
-                    with self.model_operation():
-                        result = manager.apply(slots[0], body, length, names[0] if names else None,
-                                               before_apply=self.server.online_model_updater._require_rest)
-                finally:
-                    self.connection.settimeout(10)
-                self.send_json(result)
+            if path in model_http.UPLOAD_ROUTES:
+                self.send_json(self.model_api().upload(self, path, body, length))
                 return
             maximum = 16 * 1024 * 1024 if path in ("/api/action-document", "/api/action-playback") else 65536
             if not 0 < length <= maximum:
@@ -410,6 +402,10 @@ class Handler(BaseHTTPRequestHandler):
             command = json.loads(body.read(length))
             if not isinstance(command, dict):
                 raise ValueError("请求必须为对象")
+            if path == "/api/language" and self.server.studio:
+                self.send_json(self.server.studio_language.save(
+                    command.get("language"), if_unset=command.get("if_unset", False)))
+                return
             if path == "/api/model-palette":
                 self.send_json(self.server.model_palette.save(command.get("palette")))
                 return
@@ -421,20 +417,9 @@ class Handler(BaseHTTPRequestHandler):
                     raise PermissionError("请先打开系统设置")
                 self.send_json(self.server.mouth_audio.save(command.get("enabled")))
                 return
-            if path == "/api/models/restore":
-                manager = self.model_manager()
-                with self.model_operation():
-                    result = manager.restore(command.get("slot"),
-                                             before_apply=self.server.online_model_updater._require_rest)
-                self.send_json(result)
-                return
-            if path == "/api/models/online":
-                updater = self.online_model_updater()
-                self.send_json(updater.start())
-                return
-            if path == "/api/models/online/check":
-                updater = self.online_model_updater()
-                self.send_json(updater.check())
+            if path in model_http.POST_ROUTES:
+                endpoint = model_http.POST_ROUTES[path]
+                self.send_json(endpoint(self.model_api(), command))
                 return
             if path == "/api/emergency-release":
                 release = getattr(self.controller, "emergency_release", None)
@@ -475,6 +460,9 @@ class Handler(BaseHTTPRequestHandler):
                 operation = command.get("operation")
                 if operation == "list":
                     result = self.server.action_documents.handle(dict(operation="list"))
+                elif operation == "list-models":
+                    manager = getattr(self.server, "model_manager", None)
+                    result = dict(models=manager.custom_models() if manager is not None else [])
                 elif operation == "start":
                     document = self.server.action_documents.handle(
                         dict(operation="load", name=command.get("name")))["document"]
@@ -567,8 +555,16 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 result, status = self.execute_post(path, command, workspace=workspace)
             self.send_json(result, status)
+        except InvalidSession as error:
+            self.send_post_error(dict(error=str(error), code="invalid_session"), 403, body)
         except PermissionError as error:
             self.send_post_error(dict(error=str(error)), 403, body)
+        except ModelUpdateControlConflict as error:
+            self.send_post_error(dict(error=str(error), code="model_control_conflict"), 409, body)
+        except ActionCancelled as error:
+            self.send_post_error(dict(error=str(error), code="action_cancelled"), 409, body)
+        except ImuSampleTimeout as error:
+            self.send_post_error(dict(error=str(error), code="imu_sample_timeout"), 504, body)
         except (ValueError, KeyError, TypeError) as error:
             self.send_post_error(dict(error=str(error)), 400, body)
         except queue.Full:
@@ -577,6 +573,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_post_error(dict(error="同名文件已存在，请修改名称"), 409, body)
         except ModelUncertainError as error:
             self.send_post_error(dict(error=str(error), uncertain=True), 503, body)
+        except ServoOperationError as error:
+            self.send_post_error(dict(error=str(error), servo_error=True), 409, body)
         except (FutureTimeout, RuntimeError, OSError) as error:
             self.send_post_error(dict(error=str(error) or "操作超时；执行结果未知，请读取确认"), 503, body)
 
@@ -664,7 +662,7 @@ def create_controller(args, *, tof_enabled=True):
                               imu_only=workspace == "calibration")
 
         return StudioController(args.robotd_socket, args.hz, factory, demo=args.demo,
-                                status_hardware_factory=create_hardware, tof_enabled=tof_enabled)
+                                tof_enabled=tof_enabled)
     if args.robotd_socket:
         from app.robot.robotd_state import RobotdController
         return RobotdController(args.robotd_socket, args.hz, tof_enabled=tof_enabled)
@@ -716,7 +714,7 @@ def main():
     head_imu_enabled = sensor_enabled("WONDERDUCK_UNOQ_HEAD_IMU_ENABLED")
     controller = create_controller(args, tof_enabled=tof_enabled)
     camera = None if args.studio else Camera()
-    tof = TofReader(demo=args.demo) if tof_enabled and not args.studio else None
+    tof = TofReader(demo=args.demo) if tof_enabled and not args.robotd_socket else None
     auxiliary_imu = create_auxiliary_imu(args) if head_imu_enabled else None
     secure_transport = None
     try:
@@ -724,6 +722,7 @@ def main():
         server.daemon_threads = True
         server.controller = controller
         server.studio = args.studio
+        server.studio_language = StudioLanguageStore() if args.studio else None
         server.robot_root = args.robot_root
         server.camera = camera
         server.tof = tof
@@ -740,6 +739,9 @@ def main():
                                 if args.studio and not args.demo else None)
         server.online_model_updater = (OnlineModelUpdater(server.model_manager, lambda: UpdateControl(args.robotd_socket))
                                        if server.model_manager else None)
+        if server.model_manager is not None:
+            threading.Thread(target=server.model_manager.initialize_policy_entrypoints,
+                             args=(controller.stop,), name="model-entrypoints", daemon=True).start()
         for sig in (signal.SIGINT, signal.SIGTERM):
             signal.signal(sig, lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
         if args.studio and not args.demo:

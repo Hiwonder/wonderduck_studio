@@ -168,6 +168,7 @@ export function bindMotionInput({
   });
 
   function reset() {
+    keys.clear();
     stickLocks.forEach(input => { input.checked = false; });
     state.left_x = state.left_y = state.right_x = state.right_y = 0;
     headStickAxes.fill(0);

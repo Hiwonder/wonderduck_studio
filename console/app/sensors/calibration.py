@@ -15,14 +15,19 @@ import threading
 import time
 
 from app.paths import CALIBRATION_DEFAULTS
-from vendor.imu.imu_accel_calibration import check_active_access, validate_report as validate_accel_report
+from vendor.imu.imu_accel_calibration import (
+    CALIBRATION_EVENT_PREFIX, FACES, check_active_access, validate_report as validate_accel_report,
+)
 
 
 LOG_TAIL_CHARS = 8192
 SAMPLE_PREFIX = "@imu-sample "
 PREVIEW_ERROR_PREFIX = "@imu-preview-error "
 
-FACES = ("+X", "-X", "+Y", "-Y", "+Z", "-Z")
+CALIBRATION_EVENT_FIELDS = frozenset((
+    "waiting", "message", "error", "pending_faces", "current_face", "last_face",
+    "face_check", "face_check_status",
+))
 
 
 class Calibration:
@@ -132,49 +137,32 @@ class Calibration:
                     raise ValueError("当前无需继续，请等待采集结束")
                 os.write(self.master, b"\n")
                 self.state.update(waiting=False, message="处理中")
+                self.state.pop("error", None)
             else:
                 self.process.send_signal(signal.SIGINT)
                 self.state.update(waiting=False, message="取消中", cancel_requested=True)
         return self.snapshot()
 
-    def _line(self, line, prompt=False):
-        line = line.strip()
+    def _event(self, event):
+        if not isinstance(event, dict) or set(event) - CALIBRATION_EVENT_FIELDS:
+            raise ValueError("校准进程返回了无效的进度")
+        if "pending_faces" in event:
+            faces = event["pending_faces"]
+            if not isinstance(faces, list) or any(face not in FACES for face in faces) or len(set(faces)) != len(faces):
+                raise ValueError("校准进程返回了无效的待采面")
+            event["faces"] = " ".join(faces)
+        for name in ("current_face", "last_face"):
+            if event.get(name) not in (None, *FACES):
+                raise ValueError("校准进程返回了无效的采集面")
         with self.lock:
-            if prompt and self.state.get("operation") != "restore":
-                self.state.update(waiting=True, message=("放稳并松手，点击继续"
-                                  if "摆放" in line else "支撑卸力并固定，点击继续"))
-            elif line.startswith("本次待采集："):
-                faces = line.split("：", 1)[1].split()
-                if any(face not in FACES for face in faces) or len(set(faces)) != len(faces):
-                    raise ValueError("校准进程返回了无效的待采面")
-                self.state.update(faces=" ".join(faces), pending_faces=faces, current_face=None)
-            elif line.startswith("识别 "):
-                face = line.split("，", 1)[0][len("识别 "):]
-                if face not in FACES:
-                    raise ValueError("校准进程返回了无效的当前面")
-                self.state["current_face"] = face
-            elif "剩余" in line:
-                self.state["message"] = line.split("|", 1)[0].strip()
-            elif "即时检查" in line or "静止性、朝向" in line:
-                self.state["face_check"] = line
-            elif "未接受" in line or "失败" in line or "未通过" in line:
-                self.state["message"] = line
-                self.state["error"] = line
-                if "未接受" in line:
-                    self.state["current_face"] = None
-            elif line.startswith("已保存 "):
-                face = line.split("；", 1)[0][len("已保存 "):]
-                if face not in FACES:
-                    raise ValueError("校准进程返回了无效的已采面")
-                pending = self.state.get("pending_faces", [])
-                if face in pending:
-                    pending.remove(face)
-                self.state.update(last_face=face, current_face=None, faces=" ".join(pending))
-                self.state["message"] = line.split("；", 1)[0]
-            elif "开始写入 MCU" in line:
-                self.state["message"] = "写入 MCU 中"
+            if self.state.get("operation") == "restore" and event.get("waiting"):
+                return
+            self.state.update(event)
 
-    def _output(self, text, destination, prompt=False):
+    def _output(self, text, destination):
+        if text.startswith(CALIBRATION_EVENT_PREFIX):
+            self._event(json.loads(text[len(CALIBRATION_EVENT_PREFIX):]))
+            return
         if text.startswith(SAMPLE_PREFIX):
             sample = json.loads(text[len(SAMPLE_PREFIX):])
             with self.lock:
@@ -193,7 +181,6 @@ class Calibration:
             self.state["log_tail"] = (self.state["log_tail"] + text)[-LOG_TAIL_CHARS:]
         destination.write(text)
         destination.flush()
-        self._line(text, prompt=prompt)
 
     def _read(self, output, log):
         decoder = codecs.getincrementaldecoder("utf-8")("replace")
@@ -210,11 +197,7 @@ class Calibration:
                     pending += text
                     while "\n" in pending:
                         line, pending = pending.split("\n", 1)
-                        self._output(line + "\n", destination,
-                                     prompt="按回车" in line and line.rstrip().endswith("："))
-                    if "按回车" in pending and pending.rstrip().endswith("："):
-                        self._output(pending, destination, prompt=True)
-                        pending = ""
+                        self._output(line + "\n", destination)
                 if pending.strip():
                     self._output(pending, destination)
             code = self.process.wait()
@@ -233,7 +216,7 @@ class Calibration:
                            "passed": "已恢复默认并生效" if restoring else "标定完成并保存"}[result]
                 self.state.update(details, active=False, waiting=False, result=result, message=message,
                                   current_face=None, report_exists=output.exists())
-                if result == "passed":
+                if result != "failed":
                     self.state.pop("error", None)
         except Exception as error:
             if self.process.poll() is None:

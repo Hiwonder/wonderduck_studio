@@ -1,4 +1,6 @@
-import { ACTION_POSITION_LIMITS } from './servo-panel.js';
+import { actionPositionLimits } from './servo-panel.js';
+import { saveLocalFile } from './local-save.js';
+import { frameAtOriginalSpeed, frameAtSpeed } from './action-speed.js';
 
 const $ = id => document.getElementById(id);
 const csvPickerType = { description: 'CSV', accept: { 'text/csv': ['.csv'] } };
@@ -37,6 +39,12 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
   let playbackVisualControls = null, playbackVisualReleaseAt = null;
   let offsets = null, lastPlayback = '';
   const table = $('action-table'), head = table.querySelector('thead'), body = table.querySelector('tbody');
+  let editorRevision = 0;
+  function noteEdit() { editorRevision++; }
+  // A mirror reply can arrive while a number is still being typed, before change/blur.
+  body.addEventListener('input', noteEdit);
+  body.addEventListener('change', noteEdit);
+  $('frame-duration').addEventListener('input', noteEdit);
 
   function integerInput(id, min, max) {
     const input = $(id), value = Number(input.value);
@@ -61,11 +69,15 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
   }
 
   function validatePlaybackPositions(source, lockedIds) {
+    const { info, state } = context();
+    const available = new Set(state?.servos?.filter(servo => servo.valid).map(servo => servo.id));
     for (const frame of source) {
-      for (const [id, { min, max }] of Object.entries(ACTION_POSITION_LIMITS)) {
-        const value = frame.positions[id];
-        if (value != null && !lockedIds.includes(Number(id)) && (value < min || value > max)) {
-          throw new Error(`ID ${id} 的动作位置须在 ${min}～${max} 步之间`);
+      for (const [key, value] of Object.entries(frame.positions)) {
+        const id = Number(key);
+        const limits = actionPositionLimits(info, id);
+        if (limits && value != null && available.has(id) && !lockedIds.includes(id) &&
+            (value < limits.min || value > limits.max)) {
+          throw new Error(`ID ${id} 的动作位置须在 ${limits.min}～${limits.max} 步之间`);
         }
       }
     }
@@ -113,15 +125,22 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
   }
 
   function render() {
+    noteEdit();
     const joints = context().info?.joints || [];
     const names = new Map(joints.map(joint => [joint.id, joint.label]));
     const ids = [...new Set([...joints.map(joint => joint.id), ...frames.flatMap(frame => Object.keys(frame.positions).map(Number))])].sort((a, b) => a - b);
     head.replaceChildren(); body.replaceChildren();
     const header = document.createElement('tr');
-    for (const title of ['', '帧', '时长', ...ids.map(id => `ID ${id}`)]) {
-      const th = document.createElement('th'); th.textContent = title;
+    for (const title of ['', '帧', '时长']) {
+      const th = document.createElement('th');
+      th.textContent = title;
       if (!title) th.setAttribute('aria-label', '运行');
-      if (title.startsWith('ID ')) th.title = names.get(Number(title.slice(3))) || '文件中的舵机';
+      header.append(th);
+    }
+    for (const id of ids) {
+      const th = document.createElement('th');
+      th.textContent = `ID ${id}`;
+      th.title = names.get(id) || '文件中的舵机';
       header.append(th);
     }
     head.append(header);
@@ -154,7 +173,7 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
       durationCell.append(duration); row.append(durationCell);
       for (const id of ids) {
         const cell = document.createElement('td');
-        const { min, max } = ACTION_POSITION_LIMITS[id] ?? { min: 0, max: 4095 };
+        const { min, max } = actionPositionLimits(context().info, id) ?? { min: 0, max: 4095 };
         const input = document.createElement('input'); input.type = 'number'; input.min = min; input.max = max; input.step = '1';
         input.placeholder = '-';
         input.value = frame.positions[id] ?? '';
@@ -210,11 +229,13 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
   function updatePlaybackButton(id, stopMode) {
     const button = $(id), mode = stopMode ? 'stop' : 'run';
     if (button.dataset.mode === mode) return;
-    const label = stopMode ? '停止' : id === 'group-run' ? '运行动作组' : '运行';
+    const groupButton = id === 'group-run';
+    const label = stopMode ? '停止' : groupButton ? '运行动作组' : '运行';
+    const accessibleLabel = groupButton && !stopMode ? '运行所选动作组' : label;
     button.dataset.mode = mode;
     button.classList.toggle('is-stopping', stopMode);
-    button.title = stopMode ? '停止后不再下发后续帧，已下发的目标继续完成' : label;
-    button.setAttribute('aria-label', label);
+    button.title = stopMode ? '停止后不再下发后续帧，已下发的目标继续完成' : accessibleLabel;
+    button.setAttribute('aria-label', accessibleLabel);
     button.innerHTML = `<i data-lucide="${stopMode ? 'square' : 'play'}"></i><span>${label}</span>`;
     iconsRefresh();
   }
@@ -239,15 +260,17 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
     const labels = { idle: '未播放', playing: `播放中 ${playback.frame || '…'} / ${playback.count || frames.length}`,
       stopped: `已停止${playback.error && playback.error !== '已停止' ? `：${playback.error}` : ''}`,
       completed: '播放结束，目标已下发', error: `播放失败：${playback.error || '未知错误'}` };
+    const skipped = Object.keys(playback.errors || {});
+    const skipMessage = skipped.length ? `，已跳过 ID ${skipped.join('、')}` : '';
     const statusText = stopping ? '停止中' : starting && playback.state !== 'playing'
-      ? '正在启动' : labels[playback.state] || '未播放';
+      ? '正在启动' : (labels[playback.state] || '未播放') + skipMessage;
     const terminal = ['stopped', 'completed', 'error'].includes(playback.state) && !stopping;
     $('action-status').hidden = terminal;
     const visibleStatus = terminal ? '' : statusText;
     if ($('action-status').textContent !== visibleStatus) $('action-status').textContent = visibleStatus;
     $('action-status').title = terminal ? '' : statusText;
     if (['stopped', 'completed', 'error'].includes(playback.state) && lastPlayback !== JSON.stringify(playback)) {
-      toast(statusText, playback.state === 'error');
+      toast(statusText, playback.state === 'error' || skipped.length > 0);
     }
     lastPlayback = JSON.stringify(playback);
     updatePlaybackButton('action-run', actionPlaying);
@@ -275,8 +298,10 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
   }
 
   async function mirror(indices) {
+    const revision = editorRevision;
     const result = await request('action-document', { operation: 'mirror', document: makeDocument(), indices });
-    frames = result.document.frames;
+    if (editorRevision !== revision) throw new Error('镜像期间动作已编辑，请重新镜像');
+    for (const index of indices) frames[index].positions = result.document.frames[index].positions;
     render(); if (selected >= 0) select(selected);
   }
 
@@ -290,6 +315,8 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
     servoPanel.holdForFrame(frameGraceUntil);
     const result = await request('action-playback', { operation: 'send_frame', document, locked_ids: lockedIds });
     if (!result.sent) throw new Error('动作帧未发送完成');
+    const skipped = Object.keys(result.errors || {});
+    if (skipped.length) toast(`动作帧已发送，已跳过 ID ${skipped.join('、')}`, true);
   }
 
   async function run(source = frames, loop = $('action-loop').checked, mode = 'action') {
@@ -343,11 +370,8 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
 
   function openDocument(document, append = false) {
     if (append) {
-      const speed = $('use-speed').checked ? integerInput('action-speed', 1, 1000) : 100;
-      const additions = document.frames.map(frame => ({ ...frame, duration_ms: Math.round(frame.duration_ms * 100 / speed) }));
-      if (additions.some(frame => frame.duration_ms < 1 || frame.duration_ms > 30000)) {
-        throw new Error('串联动作应用速度后存在超出通用动作时长范围的帧');
-      }
+      const speed = $('use-speed').checked ? integerInput('action-speed', 1, 1000) : null;
+      const additions = speed === null ? document.frames : document.frames.map(frame => frameAtSpeed(frame, speed));
       frames.push(...additions);
       importedLayout.push(...document.layout.filter(entry => !importedLayout.some(existing => existing[0] === entry[0])));
       selected = frames.length - 1;
@@ -382,12 +406,18 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
     $('action-location-title').textContent = title;
     try {
       const option = await chooseDialog($('action-location'));
-      // The dialog resolves in the submit event so that local pickers retain user activation.
       if (option === 'local') await local();
       if (option === 'robot') await robot();
     } finally {
       choosing = false;
     }
+  }
+
+  function saveCsv(title, name, serialize, robot) {
+    return chooseLocation(title, () => saveLocalFile({
+      name: csvFilename(name), type: csvPickerType,
+      load: async () => new Blob([(await serialize()).content], { type: 'text/csv;charset=utf-8' }),
+    }), robot);
   }
 
   async function chooseRobotFile(title, offsets = false, proposedName = null) {
@@ -445,40 +475,6 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
     });
   }
 
-  function download(content, name) {
-    const url = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8' }));
-    const link = document.createElement('a'); link.href = url; link.download = name; link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
-
-  async function saveLocalFile(name, serialize) {
-    let handle;
-    if (typeof window.showSaveFilePicker === 'function') {
-      try {
-        handle = await window.showSaveFilePicker({ suggestedName: csvFilename(name), types: [csvPickerType] });
-      } catch (error) {
-        if (error.name === 'AbortError') return;
-        if (error.name !== 'SecurityError') throw error;
-      }
-    }
-    if (!handle) {
-      const choice = await chooseDialog($('action-local-save'));
-      if (choice !== 'download') return;
-      const { content } = await serialize();
-      download(content, csvFilename(name));
-      return;
-    }
-    const { content } = await serialize();
-    const writable = await handle.createWritable();
-    try {
-      await writable.write(content);
-      await writable.close();
-    } catch (error) {
-      await writable.abort().catch(() => {});
-      throw error;
-    }
-  }
-
   async function saveRobotFile(command) {
     try {
       return await request('action-document', command);
@@ -502,7 +498,7 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
   on('frame-add', () => insert(capture(), frames.length));
   on('frame-insert', () => insert(capture(), selected < 0 ? frames.length : selected + 1));
   on('frame-read', () => insert(capture(true), frames.length));
-  on('frame-update', () => { if (selected < 0) throw new Error('请选择动作帧'); frames[selected] = capture(); render(); });
+  on('frame-update', () => { if (selected < 0) throw new Error('请选择动作帧'); Object.assign(frames[selected], capture()); render(); });
   on('frame-delete', () => { if (selected < 0) return; frames.splice(selected, 1); selected = Math.min(selected, frames.length - 1); render(); if (selected >= 0) select(selected); });
   for (const [id, delta] of [['frame-up', -1], ['frame-down', 1]]) on(id, () => {
     const destination = selected + delta;
@@ -517,15 +513,18 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
   }));
   $('use-speed').addEventListener('change', () => perform(() => {
     const enabled = $('use-speed').checked;
-    let speed;
-    try { speed = integerInput('action-speed', 1, 1000); }
-    catch (error) { $('use-speed').checked = !enabled; throw error; }
-    const durations = frames.map(frame => Math.round(frame.duration_ms * (enabled ? 100 / speed : speed / 100)));
-    if (durations.some(duration => duration < 1 || duration > 30000)) {
+    try {
+      const speed = integerInput('action-speed', 1, 1000);
+      const convert = enabled ? frameAtSpeed : frameAtOriginalSpeed;
+      const converted = frames.map(frame => convert(frame, speed));
+      for (const [index, frame] of frames.entries()) {
+        frame.duration_ms = converted[index].duration_ms;
+        frame.originalDuration = converted[index].originalDuration;
+      }
+    } catch (error) {
       $('use-speed').checked = !enabled;
-      throw new Error('应用速度后存在超出通用动作时长范围的帧');
+      throw error;
     }
-    durations.forEach((duration, index) => { frames[index].duration_ms = duration; });
     $('action-speed').disabled = enabled;
     render(); if (selected >= 0 && !$('lock-duration').checked) $('frame-duration').value = frames[selected].duration_ms;
   }));
@@ -535,8 +534,8 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
   on('action-save', () => {
     const document = makeDocument(), title = '保存动作';
     const proposed = $('action-name').value.trim() || '动作1';
-    return chooseLocation(title, () => saveLocalFile(proposed, () =>
-      request('action-document', { operation: 'serialize', document })), async () => {
+    return saveCsv(title, proposed, () =>
+      request('action-document', { operation: 'serialize', document }), async () => {
       const name = await chooseRobotFile(title, false, proposed);
       if (!name) return;
       const result = await saveRobotFile({ operation: 'save', name, document });
@@ -550,12 +549,24 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
   on('groups-refresh', refreshGroups);
   $('action-groups').addEventListener('change', update);
   on('group-run', () => playbackBusy() ? stop() : run(loadGroup, $('action-loop').checked, 'group'));
-  on('offset-read', async () => { offsets = await servoPanel.readOffsets(); update(); toast('偏差已读取'); });
+  function showOffsetResult(result, operation) {
+    const count = Object.keys(result.values).length;
+    const failedIds = Object.keys(result.errors);
+    offsets = count ? result.values : null;
+    update();
+    const summary = `已${operation} ${count} 个舵机偏差`;
+    if (!failedIds.length) return toast(summary);
+    const id = result.interrupted ?? failedIds[0];
+    const detail = result.errors[id].slice(0, 100);
+    const status = result.interrupted ? '操作已中止' : `未完成 ${failedIds.length} 个`;
+    toast(`${summary}。${status}。ID ${id}：${detail}`, true);
+  }
+  on('offset-read', async () => showOffsetResult(await servoPanel.readOffsets(), '读取'));
   on('offset-save', () => {
     if (!offsets) throw new Error('请先读取偏差');
     const title = '保存偏差', proposed = 'servo.offsets.csv', values = servoPanel.offsetValues();
-    return chooseLocation(title, () => saveLocalFile(proposed, () =>
-      request('action-document', { operation: 'serialize_offsets', offsets: values })), async () => {
+    return saveCsv(title, proposed, () =>
+      request('action-document', { operation: 'serialize_offsets', offsets: values }), async () => {
       const name = await chooseRobotFile(title, true, proposed);
       if (!name) return;
       const result = await saveRobotFile({ operation: 'save_offsets', name, offsets: values });
@@ -563,9 +574,8 @@ export function createActionEditor({ request, toast, confirmAction, context, ser
     });
   });
   async function applyOffsetProfile(values) {
-    if (!await confirmAction('加载位置偏差', `将向 ${Object.keys(values).length} 个舵机写入并读回位置偏差。继续？`)) return;
-    const count = await servoPanel.applyOffsets(values);
-    offsets = values; update(); toast(`已写入并读回 ${count} 个舵机偏差`);
+    if (!await confirmAction('加载位置偏差', `将核对 ${Object.keys(values).length} 个舵机的位置偏差，有变化时在扭矩开启的条件下写入。继续？`)) return;
+    showOffsetResult(await servoPanel.applyOffsets(values), '确认');
   }
   on('offset-load', () => chooseLocation('加载偏差', async () => {
     const file = await chooseLocalFile();

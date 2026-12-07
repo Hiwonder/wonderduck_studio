@@ -12,7 +12,8 @@ function usable(sample, maxAgeUs = 100000) {
 export function createCalibrationCharts({ request, context, onStatus }) {
   const get = id => document.getElementById(id);
   const charts = ['accel-chart', 'gyro-chart'].map(get);
-  let active = false, timer = null, pending = false, generation = 0, latestState = {}, idleStatus = '等待采样';
+  let active = false, timer = null, pending = false, generation = 0, latestState = {};
+  let idleStatus = { message: '等待采样' };
   let source = 'body';
   let live = [], lastSample = '';
   const visibility = {
@@ -211,14 +212,13 @@ export function createCalibrationCharts({ request, context, onStatus }) {
         const sample = { ...latestState.imu.raw_sample,
           age_us: latestState.imu.raw_sample.age_us + elapsed * 1000 };
         if (usable(sample, READONLY_SAMPLE_MAX_AGE_US)) {
-          idleStatus = '实时 · 传感器坐标（只读）';
+          idleStatus = { live: true, message: '' };
           add(sample, 'console', READONLY_SAMPLE_MAX_AGE_US);
         }
       }
       const stale = !live.length || live.at(-1).source !== 'console' || performance.now() - live.at(-1).received > 1200;
-      const status = stale && idleStatus.startsWith('实时') ? '等待新样本' : idleStatus;
-      streamNotice(status.startsWith('实时 · 传感器坐标') ? '' : status,
-        status === '躯体 IMU 读取超时' || status.startsWith('采样不可用'));
+      if (stale && idleStatus.live) streamNotice('等待新样本');
+      else streamNotice(idleStatus.message, idleStatus.error);
       if (stale) updateValues(null);
     }
   }
@@ -228,21 +228,23 @@ export function createCalibrationCharts({ request, context, onStatus }) {
     const { info, connectionError } = context();
     if (source === 'body' && !pending && info && !connectionError && !latestState.calibration?.active) {
       if (info.readonly || latestState.imu_source === 'i2c') {
-        idleStatus = info.readonly ? (latestState.imu?.raw_sample
-          ? '实时 · 传感器坐标（只读）' : '等待 IMU 原始六轴数据') : '当前来源不是 ID200';
+        if (!info.readonly) idleStatus = { message: '当前来源不是 ID200' };
+        else if (latestState.imu?.raw_sample) idleStatus = { live: true, message: '' };
+        else idleStatus = { message: '等待 IMU 原始六轴数据' };
       } else if (info.studio && !latestState.maintenance_owner) {
-        idleStatus = latestState.maintenance_error || '等待采样';
+        idleStatus = { message: latestState.maintenance_error || '等待采样' };
       } else {
         pending = true;
         try {
           const sample = await request('command', { action: 'imu_sample' });
           if (active && current === generation && !latestState.calibration?.active) {
-            idleStatus = sample.ready ? '实时 · 传感器坐标' : '实时 · 融合未就绪';
+            idleStatus = { live: true, message: sample.ready ? '' : '实时 · 融合未就绪' };
             add(sample, 'console');
           }
         } catch (error) {
           if (active && current === generation && !latestState.calibration?.active) {
-            idleStatus = error.message === '躯体 IMU 读取超时' ? error.message : `采样不可用：${error.message}`;
+            idleStatus = { error: true,
+              message: error.code === 'imu_sample_timeout' ? error.message : `采样不可用：${error.message}` };
           }
         } finally { pending = false; }
       }
@@ -267,7 +269,7 @@ export function createCalibrationCharts({ request, context, onStatus }) {
     live = [];
     lastSample = '';
     streamNotice('');
-    idleStatus = '等待采样';
+    idleStatus = { message: '等待采样' };
     updateValues(null);
     if (active) { draw(); poll(generation); }
   }
