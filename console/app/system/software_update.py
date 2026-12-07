@@ -18,13 +18,11 @@ from app.system.service_control import _run
 
 
 UNIT = "wonderduck-software-update"
-STABLE_VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
 BACKUP_ID = re.compile(r"\.software-update-[A-Za-z0-9_]+")
 UPDATE_LOCK = threading.Lock()
 CLOCK_SYNC_LOCK = threading.Lock()
 CLOCK_SYNC_MARKER = Path("/run/systemd/timesync/synchronized")
 CLOCK_SYNC_TIMEOUT = 25
-UPDATE_HOSTS = {"gitee": "gitee.com", "github": "api.github.com"}
 NETWORK_CHECK_TIMEOUT = 5
 UPLOAD_LOCK = threading.Lock()
 OFFLINE_FILES = {"source": "source.tar", "build": "build.tar"}
@@ -44,7 +42,9 @@ def release_order(version):
     match = RELEASE_VERSION.fullmatch(version) if isinstance(version, str) else None
     if not match:
         raise ValueError("无法读取当前软件版本")
-    return tuple(map(int, version.split("-")[0].split("."))) + ("-dev." not in version,)
+    base, separator, development = version.partition("-dev.")
+    suffix = (0, *map(int, development.split("."))) if separator else (1, 0, 0)
+    return tuple(map(int, base.split("."))) + suffix
 
 
 def run_updater(command, timeout):
@@ -58,14 +58,29 @@ def run_updater(command, timeout):
 
 
 def check_update_network(source):
-    # Bound DNS and TCP together. TLS validation needs the synchronized clock.
-    probe = "import socket, sys; socket.create_connection((sys.argv[1], 443), timeout=3).close()"
+    # Bound DNS and TCP together, including a nonstandard intranet port.
+    probe = "import socket, sys; socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=3).close()"
     try:
-        subprocess.run([sys.executable, "-c", probe, UPDATE_HOSTS[source]],
+        subprocess.run([sys.executable, "-c", probe, source["host"], str(source["port"])],
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        check=True, timeout=NETWORK_CHECK_TIMEOUT)
     except (OSError, subprocess.SubprocessError) as error:
         raise RuntimeError("设备无法连接更新服务器，请检查网络连接后重试") from error
+
+
+def update_source(updater):
+    """Ask the updater for the effective source shared with terminal updates."""
+    try:
+        source = json.loads(run_updater(updater + ["--source-info"], 10))
+        if (not isinstance(source, dict) or source.get("source") not in ("gitee", "github", "internal")
+                or source.get("channel") not in ("main", "develop")
+                or source.get("scheme") not in ("http", "https")
+                or not isinstance(source.get("host"), str) or not source["host"]
+                or type(source.get("port")) is not int or not 1 <= source["port"] <= 65535):
+            raise ValueError()
+        return source
+    except (ValueError, TypeError, KeyError) as error:
+        raise RuntimeError("无法读取更新来源") from error
 
 
 def clock_sync_stamp():
@@ -266,9 +281,11 @@ def handle(root, socket_path, command, studio_port, client=""):
     if command.get("action") == "offline-install":
         return start_offline(root, client, updater, current_order, installed_sha256, socket_path, studio_port)
     updater.extend(["--source", source])
+    effective_source = update_source(updater)
     if command.get("action") == "check":
-        check_update_network(source)
-        synchronize_clock()
+        check_update_network(effective_source)
+        if effective_source["scheme"] == "https":
+            synchronize_clock()
         latest = json.loads(run_updater(updater + ["--check"], 45))
         version, sha256 = latest["version"], latest.get("sha256")
         if not isinstance(sha256, str) or not SHA256.fullmatch(sha256):
@@ -277,6 +294,8 @@ def handle(root, socket_path, command, studio_port, client=""):
         if latest_order < current_order or (latest_order == current_order and sha256 == installed_sha256):
             return {"current": current, "version": None}
         result = {"current": current, "version": version, "sha256": sha256}
+        if effective_source["source"] == "internal":
+            result["source"] = "internal"
         release_notes = latest.get("release_notes")
         if latest_order > current_order and isinstance(release_notes, str) and release_notes.strip():
             result["release_notes"] = release_notes.strip()
@@ -284,7 +303,9 @@ def handle(root, socket_path, command, studio_port, client=""):
     if command.get("action") != "install":
         raise ValueError("更新操作无效")
     version = command.get("version")
-    if not isinstance(version, str) or not STABLE_VERSION.fullmatch(version):
+    valid_version = (isinstance(version, str) and RELEASE_VERSION.fullmatch(version)
+                     and ("-dev." in version) == (effective_source["channel"] == "develop"))
+    if not valid_version:
         raise ValueError("更新版本无效或低于当前版本")
     requested_order = release_order(version)
     if requested_order < current_order:

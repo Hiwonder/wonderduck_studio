@@ -18,6 +18,15 @@ from server import Handler, RequestBody
 
 
 class SoftwareUpdateTests(unittest.TestCase):
+    def setUp(self):
+        def public_source(updater):
+            name = updater[updater.index('--source') + 1]
+            return {'source': name, 'channel': 'main', 'scheme': 'https', 'port': 443,
+                    'host': 'gitee.com' if name == 'gitee' else 'api.github.com'}
+        patcher = patch.object(software_update, 'update_source', side_effect=public_source)
+        self.source_mock = patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_upload_and_device_data_routes_read_query_parameters(self):
         with tempfile.TemporaryDirectory() as directory, \
                 ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server, \
@@ -138,7 +147,7 @@ class SoftwareUpdateTests(unittest.TestCase):
         old_stamp, new_stamp = (1, 100), (2, 200)
         with patch.object(software_update, "clock_sync_stamp",
                           side_effect=(old_stamp, old_stamp, old_stamp, new_stamp)), \
-                patch.object(software_update, "check_update_network", side_effect=lambda source: steps.append(source)), \
+                patch.object(software_update, "check_update_network", side_effect=lambda source: steps.append(source['source'])), \
                 patch.object(software_update.time, "sleep"), \
                 patch.object(software_update, "_run", side_effect=lambda *_: steps.append("NTP")) as run, \
                 patch.object(software_update, "software_build", return_value=("0.1.5", None)), \
@@ -157,7 +166,7 @@ class SoftwareUpdateTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "设备无法连接更新服务器"):
                 software_update.handle(Path("/robot"), "/run/robotd.sock",
                                        {"action": "check", "language": "en"}, 8090)
-        self.assertEqual(probe.call_args.args[0][-1], "api.github.com")
+        self.assertEqual(probe.call_args.args[0][-2:], ["api.github.com", "443"])
         self.assertEqual(probe.call_args.kwargs["timeout"], 5)
         sync.assert_not_called()
         updater.assert_not_called()
@@ -184,6 +193,41 @@ class SoftwareUpdateTests(unittest.TestCase):
                                     "sha256": requested}, 8090)
         command = run.call_args.args[0]
         self.assertEqual(command[command.index("--expected-sha256") + 1], requested)
+
+    def test_internal_update_checks_and_schedules_the_development_release(self):
+        internal = {'source': 'internal', 'channel': 'develop', 'scheme': 'http',
+                    'host': '192.168.35.236', 'port': 3000}
+        self.source_mock.side_effect = None
+        self.source_mock.return_value = internal
+        latest = {'version': '0.1.7-dev.1.10', 'sha256': 'b' * 64, 'release_notes': 'Test release'}
+        for language in ('zh', 'en'):
+            with self.subTest(language=language), \
+                    patch.object(software_update, 'software_build', return_value=('0.1.7-dev.1.9', 'a' * 64)), \
+                    patch.object(software_update, 'check_update_network') as network, \
+                    patch.object(software_update, 'synchronize_clock') as clock, \
+                    patch.object(software_update, 'run_updater', return_value=json.dumps(latest)), \
+                    patch.object(software_update, 'schedule', return_value={'accepted': True}) as schedule:
+                result = software_update.handle(Path('/robot'), '/run/robotd.sock',
+                                                {'action': 'check', 'language': language}, 8090)
+                self.assertEqual(result, {'current': '0.1.7-dev.1.9', 'source': 'internal', **latest})
+                network.assert_called_once_with(internal)
+                clock.assert_not_called()
+                software_update.handle(Path('/robot'), '/run/robotd.sock',
+                                       {'action': 'install', 'language': language, **latest}, 8090)
+                self.assertIn('--version', schedule.call_args.args[-1])
+                self.assertIn('0.1.7-dev.1.10', schedule.call_args.args[-1])
+
+    def test_development_version_order_distinguishes_build_numbers(self):
+        order = software_update.release_order
+        self.assertLess(order('0.1.7-dev.1.9'), order('0.1.7-dev.1.10'))
+        self.assertLess(order('0.1.7-dev.1.10'), order('0.1.7'))
+        self.assertLess(order('0.1.7'), order('0.1.8-dev.0.0'))
+
+    def test_internal_network_probe_uses_configured_port(self):
+        source = {'host': '192.168.35.236', 'port': 3000}
+        with patch.object(software_update.subprocess, 'run') as probe:
+            software_update.check_update_network(source)
+        self.assertEqual(probe.call_args.args[0][-2:], ['192.168.35.236', '3000'])
 
     def test_local_build_does_not_inherit_a_stale_release_digest(self):
         digest = "a" * 64

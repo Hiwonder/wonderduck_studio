@@ -576,7 +576,7 @@ async function checkSoftwareUpdate(backupId = null) {
       operation = { action: 'rollback', language, backup_id: backupId };
     } else {
       toast('正在检查网络和软件更新', false, { routine: true });
-      const { current, version: candidate, sha256, release_notes: releaseNotes } =
+      const { current, version: candidate, sha256, source, release_notes: releaseNotes } =
         await request('software-update', { action: 'check', language }, 80000);
       if (!candidate) {
         toast('当前已是最新版本');
@@ -585,9 +585,9 @@ async function checkSoftwareUpdate(backupId = null) {
       version = candidate;
       if (workspaces.current !== 'system' || workspaces.busy) return;
       const sameVersion = version === current;
-      const message = sameVersion
-        ? '发现 ' + version + ' 的新构建，是否更新？'
-        : '发现新版本 ' + version + '，是否更新？';
+      const message = source === 'internal'
+        ? (sameVersion ? '发现内网版本 ' + version + ' 的新构建，是否更新？' : '发现内网新版本 ' + version + '，是否更新？')
+        : (sameVersion ? '发现 ' + version + ' 的新构建，是否更新？' : '发现新版本 ' + version + '，是否更新？');
       const details = sameVersion ? null : softwareReleaseNotes(releaseNotes);
       if (!await confirmAction('软件更新', message, { details })) return;
       operation = { action: 'install', language, version, sha256 };
