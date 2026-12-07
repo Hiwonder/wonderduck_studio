@@ -303,6 +303,13 @@
 <div class="audio-record-controls"><button class="action" disabled="" id="audio-record" type="button" aria-pressed="false">开始录音</button><div class="audio-control-status"><span id="audio-record-status" role="status" aria-live="polite"></span></div><button class="action" hidden="" id="audio-record-delete" type="button">删除录音</button></div>
 <p class="audio-record-path" hidden="" id="audio-record-path"></p>
 <p class="parameter-note">再次点击停止并播放录音，最长录制 2 分钟。</p></section>
+<section class="settings-card fan-settings" id="fan-settings" hidden><div class="subsection-heading"><h3>风扇设置</h3></div>
+<div class="fan-controls">
+<label class="audio-toggle-control"><span>风扇常开</span><input id="fan-always-on" type="checkbox" role="switch" disabled/></label>
+<label class="fan-threshold"><span>自动启动温度</span><input class="speed-input" id="fan-threshold" type="number" step="1" required disabled/><span>°C</span></label>
+</div>
+<p class="parameter-note">关闭常开后，CPU 温度超过设定值时启动风扇，降至设定值以下 10°C 时停止。</p>
+</section>
 <section class="settings-card gamepad-settings"><div class="subsection-heading"><h3>手柄设置</h3></div>
 <div class="gamepad-idle-control">
 <div class="gamepad-idle-inputs">

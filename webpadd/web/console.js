@@ -362,6 +362,50 @@
       window.addEventListener(event, cancel);
     }
   }
+  const fanCard = document.getElementById('fan-settings');
+  const fanAlwaysOn = document.getElementById('fan-always-on');
+  const fanThreshold = document.getElementById('fan-threshold');
+  let fanSettings = null, fanRequestId = 0, fanTimer = null;
+  function renderFanSettings() {
+    fanAlwaysOn.disabled = fanThreshold.disabled = !fanSettings || fanTimer !== null || activeStudioPage !== 'system';
+    if (!fanSettings) return;
+    fanAlwaysOn.checked = fanSettings.always_on;
+    fanThreshold.min = fanSettings.min_threshold_c;
+    fanThreshold.max = fanSettings.max_threshold_c;
+    fanThreshold.value = fanSettings.threshold_c;
+  }
+  function cancelFanRequest() {
+    fanRequestId++;
+    clearTimeout(fanTimer);
+    fanTimer = null;
+    renderFanSettings();
+  }
+  function requestFanSettings(settings) {
+    if (fanCard.hidden || !studioOrigin || activeStudioPage !== 'system') return;
+    const requestId = ++fanRequestId;
+    clearTimeout(fanTimer);
+    fanTimer = setTimeout(() => {
+      cancelFanRequest();
+      sendFeedback('风扇设置超时，请重试', true);
+    }, 8000);
+    fanAlwaysOn.disabled = fanThreshold.disabled = true;
+    window.parent.postMessage({ type: 'studio-fan-control-request', requestId, settings }, studioOrigin);
+  }
+  function saveFanSettings() {
+    if (!fanSettings) return;
+    if (!fanThreshold.validity.valid) {
+      renderFanSettings();
+      sendFeedback('风扇启动温度须为 40–85 °C 的整数', true);
+      return;
+    }
+    requestFanSettings({ always_on: fanAlwaysOn.checked, threshold_c: fanThreshold.valueAsNumber });
+  }
+  fanAlwaysOn.addEventListener('change', saveFanSettings);
+  fanThreshold.addEventListener('change', saveFanSettings);
+  window.addEventListener('studio-enter', () => requestFanSettings());
+  for (const event of ['studio-preview', 'studio-leave', 'studio-disconnect']) {
+    window.addEventListener(event, cancelFanRequest);
+  }
   function forwardFeedback(node) {
     if (!node || !activeStudioPage || activeStudioPage !== body.dataset.consolePage) return;
     if (node.id === 'camera-status' && activeStudioPage === 'system') return;
@@ -452,6 +496,10 @@
       document.documentElement.dataset.theme = event.data.theme;
     } else if (event.data?.type === 'studio-device-versions') {
       const versions = event.data.versions;
+      const fanWasHidden = fanCard.hidden;
+      fanCard.hidden = event.data.fanControl !== true;
+      if (fanCard.hidden) cancelFanRequest();
+      else if (fanWasHidden) requestFanSettings();
       document.getElementById('device-hardware-version').textContent = versions?.hardware_version || '未配置';
       document.getElementById('device-image-version').textContent = versions?.image_version || '未配置';
       document.getElementById('device-software-version').textContent = versions?.software_version || '未读取';
@@ -463,6 +511,10 @@
       document.getElementById('device-imu-firmware-version').textContent = versions?.imu_firmware_version || '未读取';
     } else if (event.data?.type === 'studio-software-update-busy') {
       setSoftwareUpdateBusy(event.data.busy === true);
+    } else if (event.data?.type === 'studio-fan-control-result' && event.data.requestId === fanRequestId) {
+      if (event.data.settings) fanSettings = event.data.settings;
+      else sendFeedback(`风扇设置失败：${event.data.error || '请重试'}`, true);
+      cancelFanRequest();
     } else if (audioToggles.has(event.data?.type)) {
       audioToggles.get(event.data.type)(event.data);
     }

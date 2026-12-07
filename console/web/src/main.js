@@ -772,6 +772,12 @@ window.addEventListener('message', event => {
       audioToggleSetting(event, 'network-announcement');
     } else if (event.data?.type === 'studio-mouth-audio-request') {
       audioToggleSetting(event, 'mouth-audio');
+    } else if (page === 'system' && info?.supports_fan_control && event.data?.type === 'studio-fan-control-request') {
+      const { requestId, settings } = event.data;
+      if (!Number.isSafeInteger(requestId)) return;
+      const reply = data => event.source.postMessage({ type: 'studio-fan-control-result', requestId, ...data }, event.origin);
+      request('fan-control', settings).then(value => reply({ settings: value }))
+        .catch(error => reply({ error: error.message }));
     } else if (event.data?.type === 'studio-software-update-request') {
       checkSoftwareUpdate();
     } else if (event.data?.type === 'studio-software-rollback-request' && typeof event.data.backupId === 'string') {
@@ -888,7 +894,7 @@ const workspaces = createWorkspaceController({
     if (isControlWorkspace(page)) {
       syncDebugMode();
       notifyFrames('studio-device-versions', { versions: info?.device_versions || null,
-        softwareUpdate: info?.supports_software_update, busy: softwareUpdateBusy,
+        softwareUpdate: info?.supports_software_update, fanControl: info?.supports_fan_control, busy: softwareUpdateBusy,
         ...(Object.hasOwn(info || {}, 'software_rollback_backup') ? { rollbackBackup: info.software_rollback_backup } : {}) });
     }
   },
