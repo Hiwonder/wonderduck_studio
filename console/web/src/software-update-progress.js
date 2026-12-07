@@ -134,7 +134,8 @@ export function createSoftwareUpdateProgress($) {
     const total = job.bytes_total ?? job.total_bytes;
     const speed = job.speed_bps ?? job.bytes_per_second;
     const hasSize = Number.isFinite(total) && total > 0 && Number.isFinite(received) && received >= 0;
-    const source = job.source === 'gitee' ? 'Gitee' : job.source === 'github' ? 'GitHub' : '';
+    const source = job.source === 'gitee' ? 'Gitee' : job.source === 'github' ? 'GitHub'
+      : job.source === 'internal' ? '内网' : '';
     const size = $('software-update-size');
     const percent = $('software-update-percent');
     size.hidden = !hasSize;
@@ -146,7 +147,7 @@ export function createSoftwareUpdateProgress($) {
     }
     $('software-update-transfer-details').hidden = !source && !hasSize;
     $('software-update-source-detail').hidden = !source;
-    $('software-update-source').textContent = source;
+    setLocalizedText($('software-update-source'), source);
     $('software-update-speed-detail').hidden = !hasSize;
     $('software-update-eta-detail').hidden = !hasSize;
     const sampleAge = observed - job.updated_monotonic;
