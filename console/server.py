@@ -35,7 +35,7 @@ from app.sensors.tof import TofReader
 from app.system import device_data, network, resources, service_control, software_update
 from app.system.runtime_config import (
     AudioToggleStore, DEFAULT_NETWORK_ANNOUNCEMENT_PATH, ModelPaletteStore,
-    StudioLanguageStore, robot_root, software_version,
+    StudioLanguageStore, robot_root, software_version, write_setting,
 )
 from app.system.secure_transport import SecureTransport
 
@@ -205,6 +205,26 @@ class Handler(BaseHTTPRequestHandler):
                            report=device_data.read_json(content))
             return self.controller.submit(command, self.client, workspace=workspace, validate=validate)
 
+    def fan_settings(self, command=None):
+        if not getattr(self.server, "supports_fan_control", False):
+            self.send_json(dict(error="当前设备不支持风扇设置"), 404)
+            return
+        from exp_b_fan import MAX_THRESHOLD_C, MIN_THRESHOLD_C, SETTINGS_PATH, read_settings, validate_settings
+
+        if command is None:
+            try:
+                settings = read_settings()
+            except (OSError, ValueError) as error:
+                logging.warning("读取风扇设置失败：%s", error)
+                self.send_json(dict(error="读取风扇设置失败"), 503)
+                return
+        else:
+            if self.headers.get("X-Studio-Workspace") != "system":
+                raise PermissionError("请先打开系统设置")
+            settings = validate_settings(command)
+            write_setting(SETTINGS_PATH, settings)
+        self.send_json(dict(**settings, min_threshold_c=MIN_THRESHOLD_C, max_threshold_c=MAX_THRESHOLD_C))
+
     def do_GET(self):
         path = urlsplit(self.path).path
         if path == "/api/language" and self.server.studio:
@@ -283,6 +303,7 @@ class Handler(BaseHTTPRequestHandler):
                                     if getattr(self.server, "studio", False) else None,
                                 workspaces=sorted(workspaces) if getattr(self.server, "studio", False) else None,
                                 tof_enabled=tof_enabled, head_imu_enabled=head_imu_enabled,
+                                supports_fan_control=getattr(self.server, "supports_fan_control", False),
                                 supports_software_update=(getattr(self.server, "studio", False) and not self.controller.demo
                                     and software_update.available(self.server.robot_root)),
                                 software_rollback_backup=software_update.rollback_backup(self.server.robot_root)
@@ -393,6 +414,8 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, ValueError) as error:
                 logging.warning("读取嘴部开合音效设置失败：%s", error)
                 self.send_json(dict(error="读取嘴部开合音效设置失败"), 500)
+        elif path == "/api/fan-control":
+            self.fan_settings()
         elif path == "/api/resources":
             try:
                 self.send_json(resources.snapshot())
@@ -516,6 +539,9 @@ class Handler(BaseHTTPRequestHandler):
                 if self.headers.get("X-Studio-Workspace") != "system":
                     raise PermissionError("请先打开系统设置")
                 self.send_json(self.server.mouth_audio.save(command.get("enabled")))
+                return
+            if path == "/api/fan-control":
+                self.fan_settings(command)
                 return
             if path in model_http.POST_ROUTES:
                 endpoint = model_http.POST_ROUTES[path]
@@ -823,6 +849,10 @@ def main():
         server.tof_enabled = tof_enabled
         server.auxiliary_imu = auxiliary_imu
         server.head_imu_enabled = head_imu_enabled
+        server.supports_fan_control = bool(
+            args.studio and not args.demo and os.environ.get("WONDERDUCK_UNOQ_ROUTER")
+            and os.environ.get("WONDERDUCK_UNOQ_FAN_CONTROL") == "true"
+        )
         server.static = Path(args.static).resolve()
         server.actions_directory = Path(__file__).resolve().parent / "actions"
         server.action_documents = ActionDocuments(Path(__file__).resolve().parent / "action-groups")

@@ -295,6 +295,10 @@ body[data-console-page="system"] .system-panel { grid-column: 1; grid-row: 1 / -
 .audio-control-status [role="status"] { color: var(--muted); font-size: var(--font-note); overflow-wrap: anywhere; }
 .audio-record-path { margin-top: 12px; color: var(--muted); font-size: var(--font-note); overflow-wrap: anywhere; }
 .audio-settings .parameter-note { margin-top: 12px; }
+.fan-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 28px; margin-top: 14px; }
+.fan-threshold { display: flex; align-items: center; gap: 8px; }
+.fan-threshold input { width: 64px; margin: 0; }
+.fan-settings .parameter-note { margin-top: 12px; }
 .gamepad-idle-control { display: grid; gap: 8px; margin-top: 14px; }
 .gamepad-idle-inputs { grid-template-columns: max-content minmax(0, 1fr) clamp(42px, 12vw, 56px) max-content; }
 .gamepad-idle-status { color: var(--muted); font-size: var(--font-note); }
