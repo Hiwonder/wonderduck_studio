@@ -490,11 +490,22 @@ def validate_report(report, port, *, require_installed=False):
     return bias, scale
 
 
-def check_active_access(path=ACTIVE_PATH):
-    if os.access(path.parent, os.W_OK):
+def active_file(path):
+    """Honor the installer’s fixed link to the writable calibration directory."""
+    calibration_path = path.parent / "studio-data" / path.name
+    if path.parent == ACTIVE_PATH.parent and path.is_symlink() and path.readlink() == calibration_path:
+        return calibration_path
+    return path
+
+
+def check_active_access(path=ACTIVE_PATH, *, helper=__file__, backup=True):
+    if os.access(active_file(path).parent, os.W_OK):
         return
+    command = ["sudo", "-n", "-l", "--", sys.executable, str(Path(helper).resolve()), "--save-active"]
+    if not backup:
+        command.append("--no-backup")
     try:
-        result = subprocess.run(["sudo", "-n", "true"], capture_output=True, text=True, check=False)
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
     except OSError as error:
         raise PermissionError("无法写入系统标定目录，也无法调用 sudo。") from error
     if result.returncode:
@@ -503,8 +514,10 @@ def check_active_access(path=ACTIVE_PATH):
 
 def save_active(report, installed, path=ACTIVE_PATH, *, backup=True):
     active = dict(report, installed_configuration=installed)
+    system_path = path == ACTIVE_PATH
+    path = active_file(path)
     if not os.access(path.parent, os.W_OK):
-        if path != ACTIVE_PATH:
+        if not system_path:
             raise PermissionError(f"无法写入标定目录：{path.parent}")
         command = ["sudo", "-n", sys.executable, str(Path(__file__).resolve()), "--save-active"]
         if not backup:

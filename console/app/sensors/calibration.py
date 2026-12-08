@@ -17,7 +17,8 @@ import time
 
 from app.paths import CALIBRATION_DEFAULTS
 from vendor.imu.imu_accel_calibration import (
-    CALIBRATION_EVENT_PREFIX, FACES, check_active_access, validate_report as validate_accel_report,
+    ACTIVE_PATH as ACCEL_ACTIVE_PATH, CALIBRATION_EVENT_PREFIX, FACES, check_active_access,
+    validate_report as validate_accel_report,
 )
 
 
@@ -97,7 +98,11 @@ class Calibration:
                 argv += ["--face=" + face]
         elif face:
             raise ValueError("重采面需要已有记录")
-        check_active_access()
+        if sensor == "accel":
+            check_active_access(ACCEL_ACTIVE_PATH, backup=not restoring or imported is not None)
+        else:
+            check_active_access(ACCEL_ACTIVE_PATH.with_name("imu-gyro-fixed.json"),
+                                helper=self.script, backup=not restoring or imported is not None)
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
         self.directory.mkdir(parents=True, exist_ok=True)
         output = self.directory / f"imu-{sensor}-{stamp}.json"

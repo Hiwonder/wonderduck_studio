@@ -246,7 +246,9 @@ def install_report(report, port, path=LIVE.GYRO_CALIBRATION_PATH, *, backup=True
     active.pop("applied_to_robotd", None)
     active["correction"] = "MCU: gyro_sensor_corrected = gyro_raw_sensor - fixed_bias_sensor"
     payload = json.dumps(active, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
-    if os.geteuid() != 0 and path == LIVE.GYRO_CALIBRATION_PATH:
+    system_path = path == LIVE.GYRO_CALIBRATION_PATH
+    path = ACCEL.active_file(path)
+    if system_path and not os.access(path.parent, os.W_OK):
         command = ["sudo", "-n", sys.executable, str(Path(__file__).resolve()), "--save-active"]
         if not backup:
             command.append("--no-backup")
