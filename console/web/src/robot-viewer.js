@@ -232,8 +232,7 @@ export function createRobotViewer({ request, toast, context }) {
   async function loadModel() {
     if (!renderer) return;
     try {
-      const hardwareVersion = context().info?.device_versions?.hardware_version;
-      const configUrl = /^1\.1\.\d+$/.test(hardwareVersion) ? wingModelConfigUrl : modelConfigUrl;
+      const configUrl = context().info?.wing_flap_enabled === true ? wingModelConfigUrl : modelConfigUrl;
       const response = await fetch(configUrl);
       if (!response.ok) throw new Error('模型配置读取失败');
       const config = await response.json();

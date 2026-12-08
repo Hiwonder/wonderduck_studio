@@ -282,6 +282,7 @@ class Handler(BaseHTTPRequestHandler):
                 versions = None
             versions = dict(versions or {}, software_version=software_version(getattr(self.server, "robot_root", None)))
             action_position_limits = {}
+            wing_flap_enabled = False
             if getattr(self.server, "studio", False):
                 health = {}
                 try:
@@ -292,9 +293,10 @@ class Handler(BaseHTTPRequestHandler):
                 except (OSError, ValueError, AttributeError):
                     firmware = None
                 action_position_limits = self.controller.action_position_limits(health)
+                wing_flap_enabled = health.get("wing_flap_enabled") is True
                 versions = dict(versions or {}, imu_firmware_version=firmware)
             self.send_json(dict(joints=self.controller.joints, registers=registers, token=self.controller.token,
-                                action_position_limits=action_position_limits,
+                                action_position_limits=action_position_limits, wing_flap_enabled=wing_flap_enabled,
                                 demo=self.controller.demo, hz=self.controller.hz,
                                 imu_source=self.controller.imu_source, readonly=readonly, device_versions=versions,
                                 supports_studio_language=getattr(self.server, "studio", False),
