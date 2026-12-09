@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import pwd
 import re
 import secrets
 import shutil
@@ -15,6 +16,7 @@ from pathlib import Path
 
 from app.system.runtime_config import RELEASE_VERSION, SHA256, software_build, software_version
 from app.system.service_control import _run
+from app.system.device_profile import profile_platform, read_device_profile
 
 
 UNIT = "wonderduck-software-update"
@@ -28,13 +30,22 @@ UPLOAD_LOCK = threading.Lock()
 OFFLINE_FILES = {"source": "source.tar", "build": "build.tar"}
 
 
-def available(root, compatible_path=Path("/proc/device-tree/compatible")):
-    # The published runtime archives currently contain the RK3566 services and drivers.
+def available(root, compatible_path=Path("/proc/device-tree/compatible"),
+              device_version_path=Path("/etc/robot/device-version.json")):
     if not (root / "scripts" / "update.py").is_file():
         return False
     try:
-        return b"rockchip,rk3566" in compatible_path.read_bytes().split(b"\0")
-    except OSError:
+        profile = read_device_profile(device_version_path)
+        entries = set(compatible_path.read_bytes().split(b"\0"))
+        if b"rockchip,rk3566" in entries:
+            detected = "RK3566"
+        elif b"arduino,imola" in entries:
+            detected = "UNOQ"
+        else:
+            return False
+        configured = profile_platform(profile) if profile is not None else None
+        return detected in {"RK3566", "UNOQ"} and configured in (None, detected)
+    except (OSError, ValueError):
         return False
 
 
@@ -178,8 +189,9 @@ def upload_package(root, client, kind, size, body):
 
 
 def schedule_update(arguments, job_id, studio_port, socket_path):
+    username = pwd.getpwuid(os.geteuid()).pw_name
     _run(["sudo", "-n", "/usr/bin/systemd-run", f"--unit={UNIT}", "--on-active=2s",
-          "--timer-property=RemainAfterElapse=no", "--collect", f"--uid={os.geteuid()}",
+          "--timer-property=RemainAfterElapse=no", "--collect", f"--uid={username}",
           *arguments, "--job-id", job_id, "--studio-port", str(studio_port),
           "--robot-socket", str(socket_path)], "无法启动软件更新")
 

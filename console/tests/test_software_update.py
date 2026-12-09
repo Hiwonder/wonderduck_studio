@@ -27,6 +27,27 @@ class SoftwareUpdateTests(unittest.TestCase):
         self.source_mock = patcher.start()
         self.addCleanup(patcher.stop)
 
+    def test_update_availability_uses_device_profile_with_legacy_device_tree_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "scripts").mkdir()
+            (root / "scripts" / "update.py").touch()
+            profile = root / "device-version.json"
+            compatible = root / "compatible"
+            compatible.write_bytes(b"arduino,imola\0")
+
+            profile.write_text('{"device_profile":"WD-RK3566-1G-SD32G"}', encoding="utf-8")
+            self.assertFalse(software_update.available(root, compatible, profile))
+            profile.write_text('{"device_profile":"WD-UNOQ-4G-32G"}', encoding="utf-8")
+            self.assertTrue(software_update.available(root, compatible, profile))
+            profile.write_text('{"hardware_version":"1.0.0"}', encoding="utf-8")
+            self.assertTrue(software_update.available(root, compatible, profile))
+
+            compatible.write_bytes(b"rockchip,rk3566\0")
+            self.assertTrue(software_update.available(root, compatible, profile))
+            profile.write_text('{"device_profile":"WD-RK3566-1G-SD32G"}', encoding="utf-8")
+            self.assertTrue(software_update.available(root, compatible, profile))
+
     def test_upload_and_device_data_routes_read_query_parameters(self):
         with tempfile.TemporaryDirectory() as directory, \
                 ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server, \
