@@ -19,6 +19,7 @@ from urllib.parse import urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
 from app.models.model_management import ModelUncertainError, RPC_TIMEOUT
+from app.system.device_profile import profile_platform
 
 
 ONLINE_MODELS = (
@@ -73,6 +74,13 @@ def parse_versions(raw, label):
         if not isinstance(value, str) or not VERSION_PATTERN.fullmatch(value):
             raise ValueError(f"{label}版本文件的 {key} 必须为三段数字，例如 1.0.0")
         result[key] = value
+    if "device_profile" in data:
+        profile = data["device_profile"]
+        try:
+            profile_platform(profile)
+        except ValueError as error:
+            raise ValueError(f"{label}设备配置码无效") from error
+        result["device_profile"] = profile
     if "models" in data:
         models = data["models"]
         if not isinstance(models, dict):

@@ -507,6 +507,7 @@
       fanCard.hidden = event.data.fanControl !== true;
       if (fanCard.hidden) cancelFanRequest();
       else if (fanWasHidden) requestFanSettings();
+      document.getElementById('device-profile-code').textContent = versions?.device_profile || '未配置';
       document.getElementById('device-hardware-version').textContent = versions?.hardware_version || '未配置';
       document.getElementById('device-image-version').textContent = versions?.image_version || '未配置';
       document.getElementById('device-software-version').textContent = versions?.software_version || '未读取';

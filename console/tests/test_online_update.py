@@ -160,6 +160,10 @@ class OnlineModelUpdateTests(unittest.TestCase):
     def test_manifest_versions_and_legacy_manifest(self):
         base = b'{"hardware_version":"1.0.0","image_version":"1.0.0"}'
         self.assertNotIn("models", parse_versions(base, "服务器"))
+        profile = b'{"hardware_version":"1.0.0","image_version":"1.0.0","device_profile":"WD-RK3566-1G-SD32G"}'
+        self.assertEqual(parse_versions(profile, "本机")["device_profile"], "WD-RK3566-1G-SD32G")
+        with self.assertRaisesRegex(ValueError, "设备配置码"):
+            parse_versions(b'{"hardware_version":"1.0.0","image_version":"1.0.0","device_profile":"RK3566"}', "本机")
         with self.assertRaisesRegex(ValueError, "模型版本清单"):
             parse_versions(b'{"hardware_version":"1.0.0","image_version":"1.0.0","models":{"walk":{"version":"1.1","sha256":"bad"}}}', "服务器")
 
