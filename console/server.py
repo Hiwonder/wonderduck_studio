@@ -588,11 +588,11 @@ class Handler(BaseHTTPRequestHandler):
                           else release())
                 self.send_json(result)
                 return
-            if path == "/api/shutdown":
+            if path in ("/api/shutdown", "/api/reboot"):
                 if (not getattr(self.server, "studio", False) or self.controller.demo
                         or not hasattr(self.controller, "shutdown")):
-                    raise PermissionError("当前服务不提供关机操作")
-                self.send_json(self.controller.shutdown(self.client))
+                    raise PermissionError("当前服务不提供电源操作")
+                self.send_json(self.controller.shutdown(self.client, reboot=path == "/api/reboot"))
                 return
             if path == "/api/service/restart":
                 if not getattr(self.server, "studio", False) or self.controller.demo:

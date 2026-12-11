@@ -866,22 +866,23 @@ class StudioController:
             raise RuntimeError(result.get("reason") or "设备未确认卸力")
         return dict(verified=True, source="robotd")
 
-    def shutdown(self, client):
+    def shutdown(self, client, *, reboot=False):
         if not client:
             raise PermissionError("会话无效，请刷新页面")
+        method = "robot.reboot" if reboot else "robot.shutdown"
         with self.lock:
             self.status_viewers.clear()
             self._stop_status()
             if self.controller is not None or self.lease is not None:
                 self._leave()
             try:
-                result = self.observer.query((("robot.shutdown", {}),), timeout=3)["robot.shutdown"]
+                result = self.observer.query(((method, {}),), timeout=3)[method]
             except (OSError, TimeoutError, KeyError, TypeError, ValueError) as error:
-                raise RuntimeError(f"关机请求未确认：{error}") from error
+                raise RuntimeError(f"电源操作请求未确认：{error}") from error
             if not isinstance(result, dict) or type(result.get("accepted")) is not bool:
-                raise RuntimeError("关机请求结果无效")
+                raise RuntimeError("电源操作响应无效")
             if not result["accepted"]:
-                raise RuntimeError(result.get("reason") or "机器人拒绝关机")
+                raise RuntimeError(result.get("reason") or "机器人拒绝电源操作")
             return dict(accepted=True)
 
     def arm(self, client, on, *, workspace=None):

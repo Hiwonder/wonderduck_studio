@@ -15,3 +15,6 @@ body { cursor: default; caret-color: transparent; }
 button:focus, input:focus, select:focus, textarea:focus,
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: none; }
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { border-color: var(--green); }
+#power-options .dialog-actions {
+  flex-wrap: wrap;
+}

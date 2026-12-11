@@ -352,6 +352,17 @@
       </form>
     </dialog>
     <dialog id="confirm"><form method="dialog"><h2 id="confirm-title"></h2><p id="confirm-text"></p><div id="confirm-details" hidden></div><div class="dialog-actions"><button value="cancel">取消</button><button value="ok" class="primary">确认</button></div></form></dialog>
+    <dialog id="power-options" aria-labelledby="power-options-title" aria-describedby="power-options-description">
+      <form method="dialog">
+        <h2 id="power-options-title">电源选项</h2>
+        <p id="power-options-description">机器人会先收回姿态并卸力。重启设备后会自动开机。</p>
+        <div class="dialog-actions">
+          <button value="cancel" autofocus>取消</button>
+          <button value="reboot">重启</button>
+          <button value="shutdown" class="danger">关机</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="low-voltage-alert" role="alertdialog" aria-labelledby="low-voltage-title" aria-describedby="low-voltage-message">
       <h2 id="low-voltage-title">低电量警报</h2>
       <p id="low-voltage-message">电压过低，请及时充电。持续低压时，机器人将坐下并卸力。</p>

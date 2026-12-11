@@ -675,16 +675,36 @@ async function controlAction(event) {
 let sidebarReleaseBusy = false;
 let sidebarShutdownBusy = false;
 let sidebarRestartBusy = false;
+
+async function waitForStudioRestart(previousToken, timeoutMs, timeoutMessage) {
+  const deadline = performance.now() + timeoutMs;
+  while (performance.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    try {
+      const response = await fetch('/api/info', { cache: 'no-store', signal: AbortSignal.timeout(2500) });
+      if (response.ok) {
+        const refreshed = await response.json();
+        if (typeof refreshed.token === 'string' && refreshed.token && refreshed.token !== previousToken) {
+          location.reload();
+          return;
+        }
+      }
+    } catch (_) { /* Studio may be offline while restarting. */ }
+  }
+  throw new Error(timeoutMessage);
+}
+
 function updateSidebarRestart() {
   const button = $('sidebar-restart');
   button.hidden = !info?.supports_service_restart;
-  button.disabled = sidebarRestartBusy || !info?.supports_service_restart;
+  button.disabled = sidebarRestartBusy || sidebarShutdownBusy || !info?.supports_service_restart;
 }
 
 $('sidebar-restart').addEventListener('click', async () => {
-  if (sidebarRestartBusy || !info?.supports_service_restart) return;
+  if (sidebarRestartBusy || sidebarShutdownBusy || !info?.supports_service_restart) return;
   sidebarRestartBusy = true;
   updateSidebarRestart();
+  updateSidebarShutdown();
   try {
     if (!await confirmAction('重启服务', '机器人会先休息，再重启服务。确定重启吗？')) return;
     if (!info?.supports_service_restart) return;
@@ -695,48 +715,55 @@ $('sidebar-restart').addEventListener('click', async () => {
     toast(result.rest_warning
       ? `休息未完成，继续重启服务：${result.rest_warning}`
       : '服务正在重启，恢复后页面将自动刷新');
-    const deadline = performance.now() + 60000;
-    while (performance.now() < deadline) {
-      await new Promise(resolve => setTimeout(resolve, 1000));
-      try {
-        const response = await fetch('/api/info', { cache: 'no-store', signal: AbortSignal.timeout(2500) });
-        if (response.ok) {
-          const refreshed = await response.json();
-          if (typeof refreshed.token === 'string' && refreshed.token && refreshed.token !== previousToken) {
-            location.reload();
-            return;
-          }
-        }
-      } catch (_) { /* The service is restarting. */ }
-    }
-    throw new Error('未检测到服务恢复，请检查设备后刷新页面');
+    await waitForStudioRestart(previousToken, 60000, '未检测到服务恢复，请检查设备后刷新页面');
   } catch (error) {
     toast(`重启服务失败：${error.message}`, true);
   } finally {
     toast.clearSource('service-restart');
     sidebarRestartBusy = false;
     updateSidebarRestart();
+    updateSidebarShutdown();
   }
 });
 
 function updateSidebarShutdown() {
   const button = $('sidebar-shutdown');
   button.hidden = !info?.supports_shutdown;
-  button.disabled = sidebarShutdownBusy || !info?.supports_shutdown;
+  button.disabled = sidebarShutdownBusy || sidebarRestartBusy || !info?.supports_shutdown;
 }
 
 $('sidebar-shutdown').addEventListener('click', async () => {
-  if (sidebarShutdownBusy || !info?.supports_shutdown || $('confirm').open) return;
-  if (!await confirmAction('确认关机', '机器人将先坐下并收回姿态，然后关闭系统。')) return;
+  if (sidebarShutdownBusy || sidebarRestartBusy || !info?.supports_shutdown || $('confirm').open) return;
   sidebarShutdownBusy = true;
   updateSidebarShutdown();
+  updateSidebarRestart();
+  let shuttingDown = false;
   try {
-    await request('shutdown', {});
-    toast('已发送关机请求');
+    const dialog = $('power-options');
+    dialog.returnValue = '';
+    dialog.showModal();
+    const action = await new Promise(resolve => dialog.addEventListener('close', () => {
+      resolve(dialog.returnValue);
+    }, { once: true }));
+    if (!info?.supports_shutdown || (action !== 'shutdown' && action !== 'reboot')) return;
+    const previousToken = token;
+    await request(action, {});
+    if (action === 'shutdown') {
+      shuttingDown = true;
+      toast('已发送关机请求');
+      return;
+    }
+    toast('设备正在重启，恢复后页面将自动刷新', false, { source: 'device-reboot' });
+    await waitForStudioRestart(previousToken, 120000, '未检测到设备恢复，请检查设备后刷新页面');
   } catch (error) {
     toast(error.message, true);
-    sidebarShutdownBusy = false;
-    updateSidebarShutdown();
+  } finally {
+    toast.clearSource('device-reboot');
+    if (!shuttingDown) {
+      sidebarShutdownBusy = false;
+      updateSidebarShutdown();
+      updateSidebarRestart();
+    }
   }
 });
 
