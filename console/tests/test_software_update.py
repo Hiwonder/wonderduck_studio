@@ -165,19 +165,48 @@ class SoftwareUpdateTests(unittest.TestCase):
 
     def test_check_probes_network_before_restarting_time_service(self):
         steps = []
-        old_stamp, new_stamp = (1, 100), (2, 200)
-        with patch.object(software_update, "clock_sync_stamp",
-                          side_effect=(old_stamp, old_stamp, old_stamp, new_stamp)), \
+        def run_clock_command(command, _description):
+            if command[0].endswith("/timedatectl"):
+                return next(sync_status)
+            if command[0].endswith("/systemctl"):
+                return ("Id=systemd-timesyncd.service\nLoadState=not-found\nActiveState=inactive\n\n"
+                        "Id=ntp.service\nLoadState=loaded\nActiveState=active\n")
+            steps.append("NTP")
+            self.assertEqual(command, ["sudo", "-n", "/usr/bin/systemctl", "restart", "ntp.service"])
+            return ""
+
+        sync_status = iter(("no\n", "no\n", "yes\n"))
+        with patch.object(software_update, "_run", side_effect=run_clock_command), \
                 patch.object(software_update, "check_update_network", side_effect=lambda source: steps.append(source['source'])), \
                 patch.object(software_update.time, "sleep"), \
-                patch.object(software_update, "_run", side_effect=lambda *_: steps.append("NTP")) as run, \
                 patch.object(software_update, "software_build", return_value=("0.1.5", None)), \
                 patch.object(software_update, "run_updater", side_effect=lambda *_: steps.append("HTTPS") or
                              json.dumps({"version": "0.1.5", "sha256": "a" * 64})):
             software_update.handle(Path("/robot"), "/run/robotd.sock",
                                    {"action": "check", "language": "zh"}, 8090)
         self.assertEqual(steps, ["gitee", "NTP", "HTTPS"])
-        self.assertEqual(run.call_args.args[0][-2:], ["restart", "systemd-timesyncd.service"])
+
+    def test_synchronized_clock_skips_time_service_restart(self):
+        with patch.object(software_update, "_run", return_value="yes\n") as run:
+            software_update.synchronize_clock()
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0], ["/usr/bin/timedatectl", "show", "--property=NTPSynchronized", "--value"])
+
+    def test_sync_starts_installed_timesyncd_when_inactive(self):
+        units = ("Id=systemd-timesyncd.service\nLoadState=loaded\nActiveState=inactive\n\n"
+                 "Id=ntp.service\nLoadState=not-found\nActiveState=inactive\n")
+        with patch.object(software_update, "_run", side_effect=("no\n", units, "", "yes\n")) as run:
+            software_update.synchronize_clock()
+        self.assertEqual(run.call_args_list[2].args[0],
+                         ["sudo", "-n", "/usr/bin/systemctl", "restart", "systemd-timesyncd.service"])
+
+    def test_missing_time_services_report_explicit_error(self):
+        units = ("Id=systemd-timesyncd.service\nLoadState=not-found\nActiveState=inactive\n\n"
+                 "Id=ntp.service\nLoadState=not-found\nActiveState=inactive\n")
+        with patch.object(software_update, "_run", side_effect=("no\n", units)) as run:
+            with self.assertRaisesRegex(RuntimeError, "设备未安装可用的网络时间同步服务"):
+                software_update.synchronize_clock()
+        self.assertEqual(run.call_count, 2)
 
     def test_network_timeout_stops_before_time_sync(self):
         with patch.object(software_update, "software_build", return_value=("0.1.5", None)), \
@@ -193,8 +222,9 @@ class SoftwareUpdateTests(unittest.TestCase):
         updater.assert_not_called()
 
     def test_check_reports_time_sync_timeout_before_connecting(self):
-        with patch.object(software_update, "clock_sync_stamp", return_value=(1, 100)), \
-                patch.object(software_update.time, "monotonic", side_effect=(0, 0, 25)), \
+        with patch.object(software_update, "clock_synchronized", return_value=False), \
+                patch.object(software_update, "clock_sync_service", return_value="ntp.service"), \
+                patch.object(software_update.time, "monotonic", side_effect=(0, 25)), \
                 patch.object(software_update, "check_update_network"), \
                 patch.object(software_update, "_run"), \
                 patch.object(software_update, "software_build", return_value=("0.1.5", None)), \

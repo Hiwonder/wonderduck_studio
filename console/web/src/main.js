@@ -568,6 +568,7 @@ async function checkSoftwareUpdate(backupId = null) {
   const restoring = backupId !== null;
   softwareUpdateBusy = true;
   notifyFrames('studio-software-update-busy', { busy: true });
+  let startedAt = null;
   try {
     let version, operation;
     if (restoring) {
@@ -577,7 +578,7 @@ async function checkSoftwareUpdate(backupId = null) {
     } else {
       toast('正在检查网络和软件更新', false, { routine: true });
       const { current, version: candidate, sha256, source, release_notes: releaseNotes } =
-        await request('software-update', { action: 'check', language }, 80000);
+        await request('software-update', { action: 'check', language }, 100000);
       if (!candidate) {
         toast('当前已是最新版本');
         return;
@@ -593,16 +594,19 @@ async function checkSoftwareUpdate(backupId = null) {
       operation = { action: 'install', language, version, sha256 };
     }
     if (workspaces.current !== 'system' || workspaces.busy) return;
-    const startedAt = Date.now();
+    startedAt = Date.now();
     updateProgress.start(startedAt, false, restoring);
     const { job_id: jobId } = await request('software-update', operation, 150000);
     await monitorUpdate({ jobId, version, startedAt, mode: restoring ? 'restore' : 'online', backupId });
   } catch (error) {
-    if (!updateProgress.open) updateProgress.start(Date.now(), false, restoring);
-    updateProgress.show({ phase: 'failed', error: error.message });
-    updateProgress.allowContinue(restoring ? () => checkSoftwareUpdate(backupId) : checkSoftwareUpdate);
+    if (startedAt === null) {
+      toast(error.message, true);
+    } else {
+      updateProgress.show({ phase: 'failed', error: error.message });
+      updateProgress.allowContinue(restoring ? () => checkSoftwareUpdate(backupId) : checkSoftwareUpdate);
+    }
   } finally {
-    updateProgress.finish();
+    if (startedAt !== null) updateProgress.finish();
     softwareUpdateBusy = false;
     notifyFrames('studio-software-update-busy', { busy: false });
   }

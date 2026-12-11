@@ -23,7 +23,7 @@ UNIT = "wonderduck-software-update"
 BACKUP_ID = re.compile(r"\.software-update-[A-Za-z0-9_]+")
 UPDATE_LOCK = threading.Lock()
 CLOCK_SYNC_LOCK = threading.Lock()
-CLOCK_SYNC_MARKER = Path("/run/systemd/timesync/synchronized")
+CLOCK_SYNC_SERVICES = ("systemd-timesyncd.service", "ntp.service")
 CLOCK_SYNC_TIMEOUT = 25
 NETWORK_CHECK_TIMEOUT = 5
 UPLOAD_LOCK = threading.Lock()
@@ -94,30 +94,42 @@ def update_source(updater):
         raise RuntimeError("无法读取更新来源") from error
 
 
-def clock_sync_stamp():
-    try:
-        marker = CLOCK_SYNC_MARKER.stat()
-    except FileNotFoundError:
-        return None
-    # timesyncd touches this file on every successful NTP reply.
-    return marker.st_ino, marker.st_mtime_ns
+def clock_synchronized():
+    return _run(["/usr/bin/timedatectl", "show", "--property=NTPSynchronized", "--value"],
+                "读取网络时间同步状态失败").strip() == "yes"
+
+
+def clock_sync_service():
+    output = _run(["/usr/bin/systemctl", "show", "--property=Id,LoadState,ActiveState",
+                   *CLOCK_SYNC_SERVICES], "读取网络时间服务失败")
+    installed = []
+    for entry in output.strip().split("\n\n"):
+        properties = dict(line.split("=", 1) for line in entry.splitlines() if "=" in line)
+        name = properties.get("Id")
+        if name in CLOCK_SYNC_SERVICES and properties.get("LoadState") == "loaded":
+            if properties.get("ActiveState") == "active":
+                return name
+            installed.append(name)
+    if installed:
+        return installed[0]
+    raise RuntimeError("设备未安装可用的网络时间同步服务")
 
 
 def synchronize_clock():
-    previous = clock_sync_stamp()
     deadline = time.monotonic() + CLOCK_SYNC_TIMEOUT
-    with CLOCK_SYNC_LOCK:
-        current = clock_sync_stamp()
-        if current is not None and current != previous:
-            return
-        if time.monotonic() < deadline:
-            _run(["sudo", "-n", "/usr/bin/systemctl", "restart", "systemd-timesyncd.service"],
+    if CLOCK_SYNC_LOCK.acquire(timeout=CLOCK_SYNC_TIMEOUT):
+        try:
+            if clock_synchronized():
+                return
+            service = clock_sync_service()
+            _run(["sudo", "-n", "/usr/bin/systemctl", "restart", service],
                  "启动网络时间同步失败")
             while time.monotonic() < deadline:
-                current = clock_sync_stamp()
-                if current is not None and current != previous:
+                if clock_synchronized():
                     return
                 time.sleep(.25)
+        finally:
+            CLOCK_SYNC_LOCK.release()
     raise RuntimeError("网络时间同步超时，请检查设备是否能访问互联网后重试")
 
 
