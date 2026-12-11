@@ -34,6 +34,7 @@ from app.sensors.camera import Camera
 from app.sensors.qmi_imu import AuxiliaryImu
 from app.sensors.tof import TofReader
 from app.system import device_data, network, resources, service_control, software_update
+from app.system.device_profile import DEVICE_VERSION_FILE
 from app.system.runtime_config import (
     AudioToggleStore, DEFAULT_NETWORK_ANNOUNCEMENT_PATH, ModelPaletteStore,
     StudioLanguageStore, robot_root, software_version, write_setting,
@@ -53,6 +54,19 @@ class InvalidSession(PermissionError):
 
 def sensor_enabled(name):
     return os.environ.get(name, "true").strip().lower() not in ("0", "false", "no", "off")
+
+
+def load_fan_control(root):
+    scripts = str(root / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import fan_control
+    return fan_control
+
+
+def supports_fan_control(root):
+    return ((root / "scripts/fan_control.py").is_file()
+            and load_fan_control(root).supported_configuration(FAN_CONTROL_CONFIG, DEVICE_VERSION_FILE) is not None)
 
 
 class RequestBody:
@@ -211,20 +225,17 @@ class Handler(BaseHTTPRequestHandler):
         if not getattr(self.server, "supports_fan_control", False):
             self.send_json(dict(error="当前设备不支持风扇设置"), 404)
             return
-        scripts = self.server.robot_root / "scripts"
-        if str(scripts) not in sys.path:
-            sys.path.insert(0, str(scripts))
-        from fan_control import load_configuration, read_settings, validate_settings
+        fan_control = load_fan_control(self.server.robot_root)
 
         try:
-            settings_path = load_configuration(FAN_CONTROL_CONFIG)["settings"]
+            settings_path = fan_control.load_configuration(FAN_CONTROL_CONFIG)["settings"]
         except (OSError, ValueError) as error:
             logging.warning("读取风扇硬件配置失败：%s", error)
             self.send_json(dict(error=str(error) or "风扇硬件配置无效"), 503)
             return
         if command is None:
             try:
-                settings = read_settings(settings_path)
+                settings = fan_control.read_settings(settings_path)
             except (OSError, ValueError) as error:
                 logging.warning("读取风扇设置失败：%s", error)
                 self.send_json(dict(error=str(error) or "读取风扇设置失败"), 503)
@@ -233,7 +244,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("X-Studio-Workspace") != "system":
                 raise PermissionError("请先打开系统设置")
             try:
-                settings = validate_settings(command)
+                settings = fan_control.validate_settings(command)
             except ValueError as error:
                 self.send_json(dict(error=str(error)), 400)
                 return
@@ -871,9 +882,7 @@ def main():
         server.tof_enabled = tof_enabled
         server.auxiliary_imu = auxiliary_imu
         server.head_imu_enabled = head_imu_enabled
-        server.supports_fan_control = bool(
-            args.studio and not args.demo and FAN_CONTROL_CONFIG.is_file()
-            and (args.robot_root / "scripts/fan_control.py").is_file())
+        server.supports_fan_control = args.studio and not args.demo and supports_fan_control(args.robot_root)
         server.static = Path(args.static).resolve()
         server.actions_directory = Path(__file__).resolve().parent / "actions"
         server.action_documents = ActionDocuments(Path(__file__).resolve().parent / "action-groups")

@@ -24,13 +24,15 @@ class FanControlTests(unittest.TestCase):
         directory = Path(folder.name)
         self.settings = directory / "fan.json"
         self.config = directory / "fan-control.json"
+        self.version = directory / "device-version.json"
+        self.version.write_text('{"hardware_version":"1.0.1"}', encoding="utf-8")
         self.config.write_text(json.dumps({
             "backend": "gpio",
             "settings": str(self.settings),
             "thermal_types": ["soc-thermal"],
             "gpio": {"chip": "/dev/gpiochip2", "line": 19, "active_high": True},
         }), encoding="utf-8")
-        patcher = patch.object(server_module, "FAN_CONTROL_CONFIG", self.config)
+        patcher = patch.multiple(server_module, FAN_CONTROL_CONFIG=self.config, DEVICE_VERSION_FILE=self.version)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -40,7 +42,8 @@ class FanControlTests(unittest.TestCase):
         server.studio = True
         server.controller = SimpleNamespace(token="session", demo=False)
         server.robot_root = ROOT
-        server.supports_fan_control = True
+        server.supports_fan_control = server_module.supports_fan_control(ROOT)
+        self.server = server
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.url = f"http://127.0.0.1:{server.server_port}"
         self.opener = build_opener(ProxyHandler({}))
@@ -57,6 +60,15 @@ class FanControlTests(unittest.TestCase):
                           data=None if data is None else json.dumps(data).encode())
         with self.opener.open(request, timeout=2) as response:
             return json.load(response)
+
+    def test_stale_fan_configuration_cannot_enable_rk3566_hardware_1_0_0(self):
+        self.version.write_text('{"hardware_version":"1.0.0","image_version":"1.0.1"}', encoding="utf-8")
+        self.server.supports_fan_control = server_module.supports_fan_control(ROOT)
+        self.assertFalse(self.server.supports_fan_control)
+        with self.assertRaises(HTTPError) as failure:
+            self.call()
+        with failure.exception as response:
+            self.assertEqual(response.code, 404)
 
     def test_reads_and_writes_the_shared_policy_file(self):
         self.assertEqual(self.call(), {
