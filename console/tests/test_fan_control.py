@@ -1,55 +1,92 @@
-import http.client
 import json
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-import sys
 import tempfile
 import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, Request, build_opener
 
+import server as server_module
 from app.models import http_api
 from server import Handler
 
 
-class FanControlTests(unittest.TestCase):
-    def test_fan_settings_and_model_routes_coexist(self):
-        with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-            settings_path = Path(folder) / "fan.json"
-            fan = SimpleNamespace(
-                MAX_THRESHOLD_C=85, MIN_THRESHOLD_C=40, SETTINGS_PATH=settings_path,
-                read_settings=lambda: {"always_on": False, "threshold_c": 75},
-                validate_settings=lambda command: {"always_on": command["always_on"], "threshold_c": command["threshold_c"]},
-            )
-            server.supports_fan_control = True
-            server.controller = SimpleNamespace(token="test-token")
-            worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .02})
-            worker.start()
-            try:
-                def call(method, path, data=None, workspace="system"):
-                    conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=3)
-                    headers = {"X-Console-Client": "test", "X-Console-Token": "test-token",
-                               "X-Studio-Workspace": workspace, "Content-Type": "application/json"}
-                    try:
-                        conn.request(method, path, body=None if data is None else json.dumps(data), headers=headers)
-                        response = conn.getresponse()
-                        return response.status, json.loads(response.read())
-                    finally:
-                        conn.close()
+ROOT = Path(__file__).resolve().parents[4]
 
-                with patch.dict(sys.modules, {"exp_b_fan": fan}), \
-                        patch.object(Handler, "model_api", return_value=object()), \
-                        patch.dict(http_api.POST_ROUTES, {"/api/models/online/check": lambda api, command: {"models": []}}):
-                    status, data = call("GET", "/api/fan-control")
-                    self.assertEqual((status, data["threshold_c"]), (200, 75))
-                    status, data = call("POST", "/api/fan-control", {"always_on": True, "threshold_c": 70})
-                    self.assertEqual((status, data["always_on"], data["threshold_c"]), (200, True, 70))
-                    self.assertEqual(json.loads(settings_path.read_text()), {"always_on": True, "threshold_c": 70})
-                    status, _ = call("POST", "/api/fan-control", {"always_on": True, "threshold_c": 70}, "models")
-                    self.assertEqual(status, 403)
-                    status, data = call("POST", "/api/models/online/check", {}, "models")
-                    self.assertEqual((status, data), (200, {"models": []}))
-            finally:
-                server.shutdown()
-                worker.join()
+
+class FanControlTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        directory = Path(folder.name)
+        self.settings = directory / "fan.json"
+        self.config = directory / "fan-control.json"
+        self.config.write_text(json.dumps({
+            "backend": "gpio",
+            "settings": str(self.settings),
+            "thermal_types": ["soc-thermal"],
+            "gpio": {"chip": "/dev/gpiochip2", "line": 19, "active_high": True},
+        }), encoding="utf-8")
+        patcher = patch.object(server_module, "FAN_CONTROL_CONFIG", self.config)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        server.studio = True
+        server.controller = SimpleNamespace(token="session", demo=False)
+        server.robot_root = ROOT
+        server.supports_fan_control = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{server.server_port}"
+        self.opener = build_opener(ProxyHandler({}))
+
+    def call(self, data=None, *, path="/api/fan-control", workspace="system"):
+        headers = {"Content-Type": "application/json"}
+        if data is not None:
+            headers.update({
+                "X-Console-Token": "session",
+                "X-Console-Client": "test",
+                "X-Studio-Workspace": workspace,
+            })
+        request = Request(self.url + path, headers=headers,
+                          data=None if data is None else json.dumps(data).encode())
+        with self.opener.open(request, timeout=2) as response:
+            return json.load(response)
+
+    def test_reads_and_writes_the_shared_policy_file(self):
+        self.assertEqual(self.call(), {
+            "always_on": False,
+            "threshold_c": 75,
+            "min_threshold_c": 40,
+            "max_threshold_c": 85,
+        })
+        self.assertEqual(self.call({"always_on": True, "threshold_c": 70}), {
+            "always_on": True,
+            "threshold_c": 70,
+            "min_threshold_c": 40,
+            "max_threshold_c": 85,
+        })
+        self.assertEqual(json.loads(self.settings.read_text(encoding="utf-8")),
+                         {"always_on": True, "threshold_c": 70})
+
+    def test_rejects_invalid_threshold_without_writing(self):
+        with self.assertRaises(HTTPError) as failure:
+            self.call({"always_on": False, "threshold_c": 30})
+        with failure.exception as response:
+            self.assertEqual(response.code, 400)
+        self.assertFalse(self.settings.exists())
+
+    def test_fan_settings_and_model_routes_coexist(self):
+        with self.assertRaises(HTTPError) as failure:
+            self.call({"always_on": True, "threshold_c": 70}, workspace="models")
+        with failure.exception as response:
+            self.assertEqual(response.code, 403)
+        with patch.object(Handler, "model_api", return_value=object()), patch.dict(
+            http_api.POST_ROUTES, {"/api/models/online/check": lambda api, command: {"models": []}}
+        ):
+            self.assertEqual(self.call({}, path="/api/models/online/check", workspace="models"), {"models": []})

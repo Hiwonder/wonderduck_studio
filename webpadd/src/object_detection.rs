@@ -82,6 +82,36 @@ fn board_compatible(compatible: &[u8]) -> bool {
     })
 }
 
+fn profile_platform(profile: &str) -> Option<&str> {
+    let profile = profile.strip_prefix("WD-")?;
+    let mut segments = profile.split('-');
+    let platform = segments.next()?;
+    if !segments.all(|segment| {
+        !segment.is_empty() && segment.bytes().all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+    }) || platform.is_empty()
+        || !platform.bytes().all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+    {
+        return None;
+    }
+    Some(platform)
+}
+
+fn configured_platform() -> Option<String> {
+    let data = std::fs::read("/etc/robot/device-version.json").ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&data).ok()?;
+    let Some(profile) = value.get("device_profile") else {
+        return None;
+    };
+    let Some(profile) = profile.as_str() else {
+        return Some(String::new());
+    };
+    Some(profile_platform(profile).unwrap_or_default().to_owned())
+}
+
+fn board_is(platform: &str, compatible: &[u8]) -> bool {
+    configured_platform().map_or_else(|| board_compatible(compatible), |configured| configured == platform)
+}
+
 impl PersonModel {
     const ALL: [Self; 3] = [Self::Yolov5sReluWide, Self::Yolo26n, Self::Yolov6n512];
 
@@ -122,7 +152,7 @@ impl PersonModel {
         if self == Self::Yolov6n512 {
             return Ok(path.with_extension("param"));
         }
-        if board_compatible(b"rockchip,rk3566") {
+        if board_is("RK3566", b"rockchip,rk3566") {
             return Ok(path.with_extension("rknn"));
         }
         Ok(path.with_extension("onnx"))
@@ -135,7 +165,8 @@ impl PersonModel {
             }
             path.is_file() && match path.extension().and_then(|extension| extension.to_str()) {
                 Some("onnx") => true,
-                Some("rknn") => board_compatible(b"rockchip,rk3566") && path.with_file_name("librknnrt.so").is_file(),
+                Some("rknn") => board_is("RK3566", b"rockchip,rk3566")
+                    && path.with_file_name("librknnrt.so").is_file(),
                 _ => false,
             }
         })
@@ -234,7 +265,7 @@ impl Drop for Subscription {
 
 pub(super) async fn available_models() -> Json<Vec<PersonModel>> {
     let executable = std::env::current_exe();
-    let uno_q = board_compatible(b"arduino,imola");
+    let uno_q = board_is("UNOQ", b"arduino,imola");
     Json(PersonModel::supported(uno_q).iter().copied().filter(|model| {
         executable.as_ref().is_ok_and(|exe| model.installed(exe))
     }).collect())
@@ -257,7 +288,7 @@ pub(super) async fn upgrade(
     let Ok(executable) = std::env::current_exe() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let uno_q = board_compatible(b"arduino,imola");
+    let uno_q = board_is("UNOQ", b"arduino,imola");
     let model = PersonModel::select(uno_q, requested, |model| model.installed(&executable));
     let Some(model) = model else {
         return StatusCode::NOT_FOUND.into_response();
@@ -533,7 +564,16 @@ enum DetectionDecoder {
 
 #[cfg(test)]
 mod tests {
-    use super::PersonModel::{self, Yolo26n, Yolov5sReluWide, Yolov6n512};
+    use super::{PersonModel::{self, Yolo26n, Yolov5sReluWide, Yolov6n512}, profile_platform};
+
+    #[test]
+    fn device_profile_identifies_the_platform() {
+        assert_eq!(profile_platform("WD-RK3566-1G-SD32G"), Some("RK3566"));
+        assert_eq!(profile_platform("WD-UNOQ-4G-32G"), Some("UNOQ"));
+        assert_eq!(profile_platform("WD--2G-SD16G"), None);
+        assert_eq!(profile_platform("RK3566-2G-SD16G"), None);
+        assert_eq!(profile_platform("WD-RK3566-2G--SD16G"), None);
+    }
 
     #[test]
     fn uno_q_advertises_and_selects_only_yolov6n() {

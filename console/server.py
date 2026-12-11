@@ -14,6 +14,7 @@ import queue
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -42,6 +43,7 @@ from app.system.secure_transport import SecureTransport
 
 STATE_DIAGNOSTIC_LOCK = threading.Lock()
 STATE_DIAGNOSTIC_LAST = 0.0
+FAN_CONTROL_CONFIG = Path("/etc/robot/fan-control.json")
 
 
 class InvalidSession(PermissionError):
@@ -209,21 +211,39 @@ class Handler(BaseHTTPRequestHandler):
         if not getattr(self.server, "supports_fan_control", False):
             self.send_json(dict(error="当前设备不支持风扇设置"), 404)
             return
-        from exp_b_fan import MAX_THRESHOLD_C, MIN_THRESHOLD_C, SETTINGS_PATH, read_settings, validate_settings
+        scripts = self.server.robot_root / "scripts"
+        if str(scripts) not in sys.path:
+            sys.path.insert(0, str(scripts))
+        from fan_control import load_configuration, read_settings, validate_settings
 
+        try:
+            settings_path = load_configuration(FAN_CONTROL_CONFIG)["settings"]
+        except (OSError, ValueError) as error:
+            logging.warning("读取风扇硬件配置失败：%s", error)
+            self.send_json(dict(error=str(error) or "风扇硬件配置无效"), 503)
+            return
         if command is None:
             try:
-                settings = read_settings()
+                settings = read_settings(settings_path)
             except (OSError, ValueError) as error:
                 logging.warning("读取风扇设置失败：%s", error)
-                self.send_json(dict(error="读取风扇设置失败"), 503)
+                self.send_json(dict(error=str(error) or "读取风扇设置失败"), 503)
                 return
         else:
             if self.headers.get("X-Studio-Workspace") != "system":
                 raise PermissionError("请先打开系统设置")
-            settings = validate_settings(command)
-            write_setting(SETTINGS_PATH, settings)
-        self.send_json(dict(**settings, min_threshold_c=MIN_THRESHOLD_C, max_threshold_c=MAX_THRESHOLD_C))
+            try:
+                settings = validate_settings(command)
+            except ValueError as error:
+                self.send_json(dict(error=str(error)), 400)
+                return
+            try:
+                write_setting(settings_path, settings)
+            except OSError as error:
+                logging.warning("保存风扇设置失败：%s", error)
+                self.send_json(dict(error="保存风扇设置失败"), 503)
+                return
+        self.send_json(dict(**settings, min_threshold_c=40, max_threshold_c=85))
 
     def do_GET(self):
         path = urlsplit(self.path).path
@@ -852,9 +872,8 @@ def main():
         server.auxiliary_imu = auxiliary_imu
         server.head_imu_enabled = head_imu_enabled
         server.supports_fan_control = bool(
-            args.studio and not args.demo and os.environ.get("WONDERDUCK_UNOQ_ROUTER")
-            and os.environ.get("WONDERDUCK_UNOQ_FAN_CONTROL") == "true"
-        )
+            args.studio and not args.demo and FAN_CONTROL_CONFIG.is_file()
+            and (args.robot_root / "scripts/fan_control.py").is_file())
         server.static = Path(args.static).resolve()
         server.actions_directory = Path(__file__).resolve().parent / "actions"
         server.action_documents = ActionDocuments(Path(__file__).resolve().parent / "action-groups")

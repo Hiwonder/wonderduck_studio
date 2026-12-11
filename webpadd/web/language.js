@@ -254,7 +254,7 @@ const ENGLISH = new Map(Object.entries({
   '开机和切换网络时播报热点名称或 IP': 'Announce the hotspot name or IP at startup and after switching networks',
   '开始录音': 'Start recording', '停止录音': 'Stop recording', '删除录音': 'Delete recording',
   '再次点击停止并播放录音，最长录制 2 分钟。': 'Click again to stop and play the recording. Maximum duration: 2 minutes.',
-  '设备信息': 'Device information', '版本': 'Version', '硬件版本': 'Hardware version', '镜像版本': 'Image version',
+  '设备信息': 'Device information', '设备版本': 'Device version', '硬件版本': 'Hardware version', '镜像版本': 'Image version',
   '软件版本': 'Software version', '固件版本': 'Firmware version', '版权说明': 'Copyright',
   '检查更新': 'Check for updates', '软件更新': 'Software update', '正在检查软件更新': 'Checking for software updates',
   '版本发布说明': 'Release notes', '该版本未提供发布说明': 'No release notes were published for this version',
