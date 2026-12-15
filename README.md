@@ -11,7 +11,7 @@
 [![Main Repo](https://img.shields.io/badge/Runtime-Hiwonder%2Fwonderduck-black.svg)](https://github.com/Hiwonder/wonderduck)
 [![RL Stack](https://img.shields.io/badge/RL-Hiwonder%2Fwonderduck__rl-FF7A2F.svg)](https://github.com/Hiwonder/wonderduck_rl)
 
-[**Open in Browser (`http://DEVICE_IP:8090`)**](#overview) · [**Online Simulator**](https://wonderrl.hiwonder.com/WonderDuck/Simulator/) · [**Official Wiki**](https://wiki.hiwonder.com/projects/WonderDuck/en/latest/) · [**Buy WonderDuck**](https://www.hiwonder.com/products/wonderduck)
+[**Open in Browser (`http://DEVICE_IP:8090`)**](#overview) · [**Online Simulator**](https://wonderrl.hiwonder.com/WonderDuck/Simulator/) · [**Official Wiki**](https://wiki.hiwonder.com/projects/WonderDuck/en/latest/) · [**Buy WonderDuck**](https://www.hiwonder.com/products/wonderduck?variant=44712030797911&utm_source=gi)
 
 **English** | [简体中文](README_zh.md)
 
@@ -85,5 +85,5 @@ To cross-compile `webpadd` and deploy updated Studio builds to your physical Won
 ## Related Links
 
 - **Official Wiki**: https://wiki.hiwonder.com/projects/WonderDuck/en/latest/
-- **Buy WonderDuck**: [Hiwonder Official Store](https://www.hiwonder.com/products/wonderduck) · [Amazon US](https://www.amazon.com/dp/B0HT3L5KDB)
+- **Buy WonderDuck**: [Hiwonder Official Store](https://www.hiwonder.com/products/wonderduck?variant=44712030797911&utm_source=gi) · [Amazon US](https://www.amazon.com/dp/B0HT3L5KDB)
 - **Community Forum**: https://forum.hiwonder.com/

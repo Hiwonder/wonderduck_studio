@@ -85,5 +85,5 @@ npm run build   # 构建输出至 console/web/build/
 ## 相关资源
 
 - **在线课程与文档**：[幻尔课程中心](https://hiwonder.com.cn/course.html) · [英文 Wiki](https://wiki.hiwonder.com/projects/WonderDuck/en/latest/)
-- **购买产品**：[天猫官方店](https://detail.tmall.com/item.htm?id=1098489279281) · [海外官网商城](https://www.hiwonder.com/products/wonderduck) · [Amazon US](https://www.amazon.com/dp/B0HT3L5KDB)
+- **购买产品**：[天猫官方店](https://detail.tmall.com/item.htm?id=1098489279281) · [海外官网商城](https://www.hiwonder.com/products/wonderduck?variant=44712030797911&utm_source=gi) · [Amazon US](https://www.amazon.com/dp/B0HT3L5KDB)
 - **技术社区**：[Hiwonder 中文社区](https://forum.hiwonder.com.cn/) · [Global Forum](https://forum.hiwonder.com/)
