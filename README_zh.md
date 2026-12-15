@@ -36,7 +36,7 @@
 | **Web 控制台 (Studio)** | **[Hiwonder/wonderduck_studio](https://github.com/Hiwonder/wonderduck_studio)** *（本仓库）* | `:8090` 网页控制台、3D IMU 姿态可视化、舵机校准与 `.onnx` 模型部署 |
 | **强化学习训练工程** | **[Hiwonder/wonderduck_rl](https://github.com/Hiwonder/wonderduck_rl)** | MuJoCo Warp PPO 训练并导出 `.onnx` 策略，可直接上传到 Studio 在真机运行 |
 | **开源硬件与结构** | **[Hiwonder/wonderduck_hardware](https://github.com/Hiwonder/wonderduck_hardware)** | 45 个 3D 打印结构件（STL）与 RK3566 扩展板 / 电源板原理图 |
-| **在线浏览器仿真器** | **[wonderrl.hiwonder.com.cn](https://wonderrl.hiwonder.com.cn/WonderDuck/Simulator/)** | 浏览器内快速体验内置动作策略（[海外英文版](https://wonderrl.hiwonder.com/WonderDuck/Simulator/)） |
+| **在线浏览器仿真器** | **[wonderrl.hiwonder.com.cn](https://wonderrl.hiwonder.com.cn/WonderDuck/Simulator/)** | 浏览器内快速体验内置动作策略 |
 
 ---
 
@@ -84,6 +84,6 @@ npm run build   # 构建输出至 console/web/build/
 
 ## 相关资源
 
-- **在线课程与文档**：[幻尔课程中心](https://hiwonder.com.cn/course.html) · [英文 Wiki](https://wiki.hiwonder.com/projects/WonderDuck/en/latest/)
-- **购买产品**：[天猫官方店](https://detail.tmall.com/item.htm?id=1098489279281) · [海外官网商城](https://www.hiwonder.com/products/wonderduck?variant=44712030797911&utm_source=gi) · [Amazon US](https://www.amazon.com/dp/B0HT3L5KDB)
-- **技术社区**：[Hiwonder 中文社区](https://forum.hiwonder.com.cn/) · [Global Forum](https://forum.hiwonder.com/)
+- **在线课程与文档**：[幻尔课程中心](https://hiwonder.com.cn/course.html)
+- **购买产品**：[天猫官方店](https://detail.tmall.com/item.htm?id=1098489279281) · [国内产品官网](https://hiwonder.com.cn/product-detail/WonderDuck.html)
+- **技术社区**：[Hiwonder 中文社区](https://forum.hiwonder.com.cn/)
