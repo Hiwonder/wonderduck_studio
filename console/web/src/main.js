@@ -986,11 +986,13 @@ function notifyFrames(type, data) {
   workspaces.notify(type, data);
 }
 
-function renderTof() {
+function renderTof(statusChangeOnly = false) {
   if (info?.tof_enabled === false) return;
   const tof = tofStatus(state?.tof, sampleElapsed(), connectionError, info?.studio === true);
-  $('tof-reading').dataset.status = tof.kind;
-  $('tof-reading').title = [tof.detail, tof.raw].filter(Boolean).join(' · ');
+  const reading = $('tof-reading');
+  if (statusChangeOnly && reading.dataset.status === tof.kind) return;
+  reading.dataset.status = tof.kind;
+  reading.title = [tof.detail, tof.raw].filter(Boolean).join(' · ');
   const hasDistance = tof.kind === 'ok';
   const value = hasDistance ? tof.distance : tof.label;
   if ($('tof-distance').textContent !== value) $('tof-distance').textContent = value;
@@ -1194,6 +1196,8 @@ setInterval(() => {
   if (state && ((!stateFresh() && !state.calibration?.active && !state.head_calibration?.active &&
       !unavailableSampleShown) ||
       auxImuStatus(state.aux_imu, sampleElapsed(), connectionError).valid !== auxValid)) renderState();
+  // A ToF reading can expire before the independent servo scan while the next poll is pending.
+  else if (state?.tof) renderTof(true);
 }, 100);
 
 function drawChart() {
